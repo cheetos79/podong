@@ -19,32 +19,46 @@ async function functionError(error) {
 
 function dbError(error) {
   if (!error) return null;
-  if (/last_admin/.test(error.message || '')) return new ApiError('last_admin');
+  const message = error.message || '';
+  for (const code of ['last_admin', 'pin_taken', 'bad_pin', 'not_admin']) {
+    if (message.includes(code)) return new ApiError(code);
+  }
   if (error.code === '23505') return new ApiError('duplicate');
+  if (error.code === '23503') return new ApiError('has_records');
+  if (error.code === '23514' || error.code === '22003') return new ApiError('bad_value');
   if (error.code === '42501') return new ApiError('not_allowed');
-  return new ApiError('db', error.message);
+  return new ApiError('db', message);
 }
 
-export function createApi(sb, emailDomain) {
-  const toEmail = (username) => `${String(username).trim().toLowerCase()}@${emailDomain}`;
+const num = (v) => (v == null ? null : Number(v));
 
+export function createApi(sb) {
   async function callFunction(body) {
     const { data, error } = await sb.functions.invoke('member-api', { body });
     if (error) throw await functionError(error);
     return data;
   }
 
-  return {
-    async signUp({ username, password, name }) {
-      await callFunction({ action: 'signup', username, password, name });
-    },
+  async function rpc(name, args) {
+    const { data, error } = await sb.rpc(name, args);
+    if (error) throw dbError(error);
+    return data;
+  }
 
-    async signIn(username, password) {
-      const { error } = await sb.auth.signInWithPassword({ email: toEmail(username), password });
-      if (error) {
-        if (error.status === 400 || /invalid/i.test(error.message)) throw new ApiError('bad_login');
-        throw new ApiError('network', error.message);
-      }
+  // 고치거나 지운 줄이 없으면 서버 규칙이 막은 것이다.
+  function mustTouch(result) {
+    if (result.error) throw dbError(result.error);
+    if (!result.data || result.data.length === 0) throw new ApiError('not_allowed');
+    return result.data;
+  }
+
+  return {
+    /* ---------- 로그인 ---------- */
+    // 휴대폰 번호 뒷 4자리로 들어온다. 한 번 들어오면 이 기기에 로그인 상태가 남는다.
+    async signInWithPin(pin) {
+      const data = await callFunction({ action: 'pin_login', pin: String(pin) });
+      const { error } = await sb.auth.verifyOtp({ token_hash: data.token_hash, type: 'email' });
+      if (error) throw new ApiError('network', error.message);
     },
 
     async signOut() {
@@ -60,7 +74,7 @@ export function createApi(sb, emailDomain) {
       sb.auth.onAuthStateChange((event) => callback(event));
     },
 
-    // 내 회원 정보. 가입만 하고 승인 전이어도 자기 줄은 읽을 수 있다.
+    /* ---------- 회원 ---------- */
     async me() {
       const uid = await this.currentUserId();
       if (!uid) return null;
@@ -76,20 +90,13 @@ export function createApi(sb, emailDomain) {
       return data;
     },
 
-    async approve(pendingId, linkId) {
-      const { error } = await sb.rpc('approve_member', { p_pending: pendingId, p_link: linkId || null });
-      if (error) throw dbError(error);
+    // 이름과 번호만 넣으면 바로 쓸 수 있는 회원이 된다(총무).
+    async addMember(name, pin) {
+      return rpc('add_member_with_pin', { p_name: String(name).trim(), p_pin: String(pin) });
     },
 
-    async reject(memberId) {
-      await callFunction({ action: 'reject', member_id: memberId });
-    },
-
-    async addMember(name) {
-      const { error } = await sb.from('members').insert({
-        name: String(name).trim(), status: 'active', role: 'member', approved_at: new Date().toISOString(),
-      });
-      if (error) throw dbError(error);
+    async setPin(memberId, pin) {
+      await rpc('set_member_pin', { p_member: memberId, p_pin: String(pin) });
     },
 
     async updateMember(id, patch) {
@@ -97,13 +104,16 @@ export function createApi(sb, emailDomain) {
       if (error) throw dbError(error);
     },
 
-    // 가입한 적 없는 회원 줄만 지울 수 있다(기록 보존을 위해 서버 규칙이 막는다).
+    // 한 번도 들어온 적 없는 회원 줄만 지울 수 있다(기록 보존을 위해 서버 규칙이 막는다).
     async deleteMember(id) {
-      const { data, error } = await sb.from('members').delete().eq('id', id).select('id');
-      if (error) throw dbError(error);
-      if (!data || data.length === 0) throw new ApiError('not_allowed');
+      mustTouch(await sb.from('members').delete().eq('id', id).select('id'));
     },
 
+    async loginFailures() {
+      return rpc('login_failures', { p_days: 7 });
+    },
+
+    /* ---------- 목표 몸무게 ---------- */
     // 그 분기의 목표 몸무게. { 회원 id: kg } 모양으로 돌려준다.
     async listTargets(year, quarter) {
       const { data, error } = await sb.from('quarter_targets').select('member_id, target_kg')
@@ -120,18 +130,75 @@ export function createApi(sb, emailDomain) {
       if (error) throw dbError(error);
     },
 
-    async resetPassword(memberId, newPassword) {
-      await callFunction({ action: 'reset_password', member_id: memberId, new_password: newPassword });
+    /* ---------- 기록과 판정 ---------- */
+    // 한 분기의 기록. 판정(verdict)은 서버가 규칙대로 계산해 준다.
+    async listResults(year, quarter) {
+      const { data, error } = await sb.from('measurement_results').select('*')
+        .eq('year', year).eq('quarter', quarter).order('measured_on');
+      if (error) throw dbError(error);
+      return data.map((r) => ({ ...r, weight_kg: num(r.weight_kg), prev_min: num(r.prev_min), target_kg: num(r.target_kg) }));
     },
 
-    async changeMyPassword(username, currentPassword, newPassword) {
-      const check = await sb.auth.signInWithPassword({ email: toEmail(username), password: currentPassword });
-      if (check.error) throw new ApiError('bad_current_password');
-      const { error } = await sb.auth.updateUser({ password: newPassword });
-      if (error) {
-        if (/different|same/i.test(error.message)) throw new ApiError('same_password');
-        throw new ApiError('db', error.message);
-      }
+    // 분기별·사람별 요약(벌금 횟수, 시작·마지막·최저 몸무게).
+    async listSummary() {
+      const { data, error } = await sb.from('quarter_summary').select('*').order('year').order('quarter');
+      if (error) throw dbError(error);
+      return data.map((r) => ({ ...r, first_kg: num(r.first_kg), last_kg: num(r.last_kg), min_kg: num(r.min_kg) }));
+    },
+
+    // id가 있으면 고치고, 없으면 새로 넣는다. 본인은 이번 주 자기 기록만 된다(서버 규칙).
+    async saveMeasurement(row) {
+      const { id, ...fields } = row;
+      const table = sb.from('measurements');
+      const result = id
+        ? await table.update(fields).eq('id', id).select('id')
+        : await table.insert(fields).select('id');
+      return mustTouch(result)[0].id;
+    },
+
+    async deleteMeasurement(id) {
+      mustTouch(await sb.from('measurements').delete().eq('id', id).select('id'));
+    },
+
+    // 한 분기에서 판정이 정해져 있는 "확인 필요" 표시를 한꺼번에 푼다(총무).
+    async confirmQuarter(year, quarter) {
+      const { data, error } = await sb.from('measurements').update({ needs_check: false })
+        .eq('year', year).eq('quarter', quarter).eq('needs_check', true).not('ruling', 'is', null).select('id');
+      if (error) throw dbError(error);
+      return data.length;
+    },
+
+    /* ---------- 쉬는 주 ---------- */
+    async listRestWeeks() {
+      const { data, error } = await sb.from('rest_weeks').select('week_start, reason').order('week_start');
+      if (error) throw dbError(error);
+      return data;
+    },
+
+    async addRestWeek(weekStart, reason) {
+      const { error } = await sb.from('rest_weeks').insert({ week_start: weekStart, reason: reason || null });
+      if (error) throw dbError(error);
+    },
+
+    async removeRestWeek(weekStart) {
+      mustTouch(await sb.from('rest_weeks').delete().eq('week_start', weekStart).select('week_start'));
+    },
+
+    /* ---------- 장부 ---------- */
+    // 벌금 말고 다른 돈(넘어온 잔액, 시상금, 지출, 조정). 벌금은 기록에서 계산한다.
+    async listLedger() {
+      const { data, error } = await sb.from('ledger_entries').select('*').order('entry_date').order('created_at');
+      if (error) throw dbError(error);
+      return data;
+    },
+
+    async addLedgerEntry(row) {
+      const { error } = await sb.from('ledger_entries').insert(row);
+      if (error) throw dbError(error);
+    },
+
+    async deleteLedgerEntry(id) {
+      mustTouch(await sb.from('ledger_entries').delete().eq('id', id).select('id'));
     },
   };
 }

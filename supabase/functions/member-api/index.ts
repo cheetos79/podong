@@ -1,9 +1,9 @@
-// 가입 신청, 가입 거절, 비밀번호 다시 정하기를 맡는 서버 기능.
-// 가입은 누구나 부를 수 있고, 나머지는 총무(관리자)만 부를 수 있다.
+// 휴대폰 번호 뒷 4자리로 들어오는 로그인을 맡는 서버 기능.
+// 번호가 맞으면 그 회원의 로그인 표(한 번만 쓸 수 있는 값)를 돌려주고, 화면이 그것으로 로그인한다.
+// 틀린 횟수 세기와 잠금은 DB 함수 pin_login_check 가 맡는다.
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
 
 const EMAIL_DOMAIN = "member.podong.invalid";
-const MAX_PENDING = 10;
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -31,94 +31,49 @@ function serviceKey(): string {
   throw new Error("service_key_missing");
 }
 
-function validPassword(pw: string): boolean {
-  return pw.length >= 8 && pw.length <= 72;
+function clientIp(req: Request): string {
+  const forwarded = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim();
+  return forwarded || "unknown";
 }
 
-async function signup(db: SupabaseClient, body: Record<string, unknown>): Promise<Response> {
-  const username = String(body.username ?? "").trim().toLowerCase();
-  const name = String(body.name ?? "").trim();
-  const password = String(body.password ?? "");
-
-  if (!/^[a-z0-9_]{3,20}$/.test(username)) return json(400, { code: "bad_username" });
-  if (name.length < 1 || name.length > 20) return json(400, { code: "bad_name" });
-  if (!validPassword(password) || password.toLowerCase() === username) {
-    return json(400, { code: "bad_password" });
+// 회원의 로그인 계정 이메일을 돌려준다. 처음 들어오는 회원이면 계정을 만들어 회원 줄에 붙인다.
+async function accountEmail(db: SupabaseClient, memberId: string, userId: string | null): Promise<string> {
+  let uid = userId;
+  if (!uid) {
+    const email = `m-${memberId}@${EMAIL_DOMAIN}`;
+    const created = await db.auth.admin.createUser({ email, email_confirm: true });
+    if (created.data?.user) {
+      const upd = await db.from("members").update({ user_id: created.data.user.id })
+        .eq("id", memberId).is("user_id", null).select("id");
+      if (upd.error) throw upd.error;
+      if (upd.data && upd.data.length === 1) return email;
+      // 같은 순간에 다른 요청이 먼저 붙였으면 방금 만든 계정은 지우고 아래에서 다시 읽는다.
+      await db.auth.admin.deleteUser(created.data.user.id);
+    }
+    const again = await db.from("members").select("user_id").eq("id", memberId).maybeSingle();
+    if (again.error) throw again.error;
+    uid = again.data?.user_id ?? null;
+    if (!uid) throw created.error ?? new Error("create_user_failed");
   }
-
-  const pending = await db.from("members").select("id", { count: "exact", head: true })
-    .eq("status", "pending");
-  if (pending.error) throw pending.error;
-  if ((pending.count ?? 0) >= MAX_PENDING) return json(429, { code: "too_many_pending" });
-
-  const dup = await db.from("members").select("id").eq("username", username).maybeSingle();
-  if (dup.error) throw dup.error;
-  if (dup.data) return json(409, { code: "username_taken" });
-
-  const created = await db.auth.admin.createUser({
-    email: `${username}@${EMAIL_DOMAIN}`,
-    password,
-    email_confirm: true,
-  });
-  if (created.error || !created.data?.user) {
-    const msg = created.error?.message ?? "";
-    if (/already|exists/i.test(msg)) return json(409, { code: "username_taken" });
-    throw created.error ?? new Error("create_user_failed");
-  }
-
-  const userId = created.data.user.id;
-  const ins = await db.from("members").insert({
-    user_id: userId,
-    username,
-    name,
-    status: "pending",
-    role: "member",
-  });
-  if (ins.error) {
-    await db.auth.admin.deleteUser(userId);
-    if (ins.error.code === "23505") return json(409, { code: "username_taken" });
-    throw ins.error;
-  }
-  return json(200, { ok: true });
+  const user = await db.auth.admin.getUserById(uid);
+  if (user.error || !user.data?.user?.email) throw user.error ?? new Error("user_missing");
+  return user.data.user.email;
 }
 
-async function callerIsAdmin(db: SupabaseClient, req: Request): Promise<boolean> {
-  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!token) return false;
-  const who = await db.auth.getUser(token);
-  if (who.error || !who.data?.user) return false;
-  const me = await db.from("members").select("role, status")
-    .eq("user_id", who.data.user.id).maybeSingle();
-  return !!me.data && me.data.status === "active" && me.data.role === "admin";
-}
-
-async function reject(db: SupabaseClient, body: Record<string, unknown>): Promise<Response> {
-  const id = String(body.member_id ?? "");
-  const target = await db.from("members").select("id, user_id, status").eq("id", id).maybeSingle();
-  if (target.error) throw target.error;
-  if (!target.data || target.data.status !== "pending") return json(404, { code: "not_pending" });
-
-  const del = await db.from("members").delete().eq("id", id).eq("status", "pending");
-  if (del.error) throw del.error;
-  if (target.data.user_id) {
-    const gone = await db.auth.admin.deleteUser(target.data.user_id);
-    if (gone.error) throw gone.error;
+async function pinLogin(db: SupabaseClient, req: Request, body: Record<string, unknown>): Promise<Response> {
+  const pin = String(body.pin ?? "");
+  const check = await db.rpc("pin_login_check", { p_pin: pin, p_ip: clientIp(req) });
+  if (check.error) throw check.error;
+  const result = check.data as { ok: boolean; code?: string; member_id?: string; user_id?: string | null };
+  if (!result.ok || !result.member_id) {
+    return json(result.code === "locked" ? 429 : 401, { code: result.code ?? "bad_pin" });
   }
-  return json(200, { ok: true });
-}
 
-async function resetPassword(db: SupabaseClient, body: Record<string, unknown>): Promise<Response> {
-  const id = String(body.member_id ?? "");
-  const password = String(body.new_password ?? "");
-  if (!validPassword(password)) return json(400, { code: "bad_password" });
-
-  const target = await db.from("members").select("user_id").eq("id", id).maybeSingle();
-  if (target.error) throw target.error;
-  if (!target.data?.user_id) return json(404, { code: "no_account" });
-
-  const upd = await db.auth.admin.updateUserById(target.data.user_id, { password });
-  if (upd.error) throw upd.error;
-  return json(200, { ok: true });
+  const email = await accountEmail(db, result.member_id, result.user_id ?? null);
+  const link = await db.auth.admin.generateLink({ type: "magiclink", email });
+  const tokenHash = link.data?.properties?.hashed_token;
+  if (link.error || !tokenHash) throw link.error ?? new Error("link_failed");
+  return json(200, { token_hash: tokenHash });
 }
 
 Deno.serve(async (req: Request) => {
@@ -136,13 +91,7 @@ Deno.serve(async (req: Request) => {
     const db = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey(), {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-
-    if (body.action === "signup") return await signup(db, body);
-
-    if (body.action === "reject" || body.action === "reset_password") {
-      if (!(await callerIsAdmin(db, req))) return json(403, { code: "not_admin" });
-      return body.action === "reject" ? await reject(db, body) : await resetPassword(db, body);
-    }
+    if (body.action === "pin_login") return await pinLogin(db, req, body);
     return json(400, { code: "unknown_action" });
   } catch (e) {
     console.error("member-api error", e);

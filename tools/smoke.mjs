@@ -1,25 +1,25 @@
-// 서버 연결 시험. 화면과 같은 api.js를 써서 가입·승인 흐름을 실제 서버에 돌려 본다.
-// 사용: node tools/smoke.mjs phase1 <상태파일>  →  (시험 계정 A를 총무로 지정)  →  node tools/smoke.mjs phase2 <상태파일>
-// 시험 계정은 zz_ 로 시작하고, 끝나면 지운다.
-import { readFileSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+// 서버 연결 시험. 화면과 같은 api.js로 번호 로그인, 권한, 기록·판정·장부를 실제 서버에 돌려 본다.
+// 준비: 시험용 총무 회원(이름이 zz_ 로 시작)을 DB에 만들고 시험 번호를 정해 둔다.
+// 사용: node tools/smoke.mjs <시험 총무 번호> <새 회원에 줄 번호> <지울 회원에 줄 번호>
+// 끝나면 zz_ 회원과 그 계정을 DB에서 지운다. 실제 회원의 번호는 쓰지 않는다.
+import { readFileSync } from 'node:fs';
 import { createApi } from '../js/api.js';
-import { SUPABASE_URL, SUPABASE_KEY, EMAIL_DOMAIN } from '../js/config.js';
+import { SUPABASE_URL, SUPABASE_KEY } from '../js/config.js';
 
 // 브라우저용 묶음 파일(var supabase = ...)을 그대로 읽어 같은 코드를 시험한다.
 const bundle = readFileSync(new URL('../js/vendor/supabase.js', import.meta.url), 'utf8');
 const { createClient } = new Function(`${bundle}; return supabase;`)();
 
-const [phase, statePath] = process.argv.slice(2);
+const [adminPin, memberPin, sparePin] = process.argv.slice(2);
+if (!adminPin || !memberPin || !sparePin) {
+  console.log('사용: node tools/smoke.mjs <시험 총무 번호> <새 회원에 줄 번호> <지울 회원에 줄 번호>');
+  process.exit(2);
+}
+
 const rows = [];
 let failed = 0;
 
-function newApi() {
-  const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  return createApi(sb, EMAIL_DOMAIN);
-}
+const newApi = () => createApi(createClient(SUPABASE_URL, SUPABASE_KEY));
 
 function record(label, ok, detail = '') {
   if (!ok) failed += 1;
@@ -47,83 +47,113 @@ async function fails(label, fn, codes) {
   }
 }
 
-const rand = (n) => randomBytes(n).toString('hex');
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = new Date();
+const lastWeek = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 7);
+const verdicts = (list, memberId) => list.filter((r) => r.member_id === memberId).map((r) => r.verdict).join(',');
 
-if (phase === 'phase1') {
-  const a = { username: 'zz_a' + rand(3), password: rand(12) };
-  const b = { username: 'zz_b' + rand(3), password: rand(12) };
-  const anon = newApi();
+/* ---------- 로그인 전 ---------- */
+const anon = newApi();
+await fails('로그인 없이 회원 목록', () => anon.listMembers(), ['not_allowed', 'db']);
+await fails('로그인 없이 기록 읽기', () => anon.listResults(2026, 4), ['not_allowed', 'db']);
+await fails('틀린 번호', () => anon.signInWithPin('0000'), 'bad_pin');
+await fails('숫자가 아닌 번호', () => anon.signInWithPin('12a4'), 'bad_pin');
 
-  await works('가입 신청 A', () => anon.signUp({ ...a, name: '시험가' }));
-  await fails('같은 아이디로 다시 가입', () => anon.signUp({ ...a, name: '시험가' }), 'username_taken');
-  await fails('아이디 형식 오류', () => anon.signUp({ username: 'a!', password: rand(8), name: 'x' }), 'bad_username');
-  await fails('짧은 비밀번호', () => anon.signUp({ username: 'zz_c' + rand(3), password: '1234', name: 'x' }), 'bad_password');
-  await fails('로그인 없이 회원 목록', () => anon.listMembers(), ['not_allowed', 'db']);
+/* ---------- 총무 ---------- */
+const admin = newApi();
+await works('총무 번호로 들어가기', () => admin.signInWithPin(adminPin));
+const me = await works('총무 내 정보', () => admin.me());
+record('총무이고 이용 중', !!me && me.role === 'admin' && me.status === 'active');
+record('로그인 상태가 남아 있음', !!(await admin.currentUserId()));
+const before = await works('전체 회원 목록', () => admin.listMembers());
+record('전체가 보임(5명 이상)', !!before && before.length >= 5, before && String(before.length));
 
-  const apiA = newApi();
-  await fails('틀린 비밀번호 로그인', () => apiA.signIn(a.username, 'wrong-' + rand(4)), 'bad_login');
-  await works('A 로그인', () => apiA.signIn(a.username, a.password));
-  const me = await works('A 내 정보 읽기', () => apiA.me());
-  record('A는 승인 대기 상태', me && me.status === 'pending', me && me.status);
-  const list = await works('승인 전 회원 목록 읽기', () => apiA.listMembers());
-  record('승인 전에는 자기 줄만 보임', list && list.length === 1, list && String(list.length));
-  await fails('승인 전 회원 추가', () => apiA.addMember('몰래추가'), ['not_allowed', 'db']);
-  await fails('승인 전 가입 거절 호출', () => apiA.reject(me ? me.id : 'x'), 'not_admin');
-  await fails('승인 전 승인 호출', () => apiA.approve(me ? me.id : 'x', null), ['not_allowed', 'db']);
+const memberId = await works('회원 추가(이름+번호)', () => admin.addMember('zz_일반', memberPin));
+await fails('같은 번호로 회원 추가', () => admin.addMember('zz_중복', memberPin), 'pin_taken');
+await fails('번호가 4자리가 아님', () => admin.addMember('zz_짧음', '12'), 'bad_pin');
+let list = await admin.listMembers();
+record('실패한 추가는 남지 않음', !list.some((m) => ['zz_중복', 'zz_짧음'].includes(m.name)));
+const added = list.find((m) => m.id === memberId);
+record('추가한 회원은 바로 이용 중이고 번호가 정해짐', !!added && added.status === 'active' && !!added.pin_set_at);
+await fails('남이 쓰는 번호로 바꾸기', () => admin.setPin(memberId, adminPin), 'pin_taken');
+await works('번호 바꾸기', () => admin.setPin(memberId, sparePin));
+await works('번호 되돌리기', () => admin.setPin(memberId, memberPin));
+const failures = await works('틀린 입력 횟수 읽기', () => admin.loginFailures());
+record('틀린 입력이 세어짐(2번 이상)', failures >= 2, String(failures));
 
-  await works('가입 신청 B', () => anon.signUp({ ...b, name: '시험나' }));
-  writeFileSync(statePath, JSON.stringify({ a, b }));
-} else if (phase === 'phase2') {
-  const { a, b } = JSON.parse(readFileSync(statePath, 'utf8'));
-  const apiA = newApi();
-  await works('A 로그인(총무)', () => apiA.signIn(a.username, a.password));
-  const me = await works('A 내 정보', () => apiA.me());
-  record('A는 총무', me && me.role === 'admin' && me.status === 'active');
+/* ---------- 기록과 판정(총무 입력, 2099년 1분기에 시험) ---------- */
+const base = { member_id: memberId, year: 2099, quarter: 1 };
+await works('기록 넣기: 기준', () => admin.saveMeasurement({ ...base, measured_on: '2099-01-05', weight_kg: 75 }));
+const fineId = await works('기록 넣기: 더 높음', () => admin.saveMeasurement({ ...base, measured_on: '2099-01-12', weight_kg: 76 }));
+await works('기록 넣기: 더 낮음', () => admin.saveMeasurement({ ...base, measured_on: '2099-01-19', weight_kg: 74 }));
+await works('기록 넣기: 10만보', () => admin.saveMeasurement({ ...base, measured_on: '2099-01-26', weight_kg: 74.5, steps: 100000 }));
+await works('기록 넣기: 미측정', () => admin.saveMeasurement({ ...base, measured_on: '2099-02-02', weight_kg: null }));
+await fails('같은 주에 두 번 넣기', () => admin.saveMeasurement({ ...base, measured_on: '2099-01-06', weight_kg: 75 }), 'duplicate');
+await fails('말이 안 되는 몸무게', () => admin.saveMeasurement({ ...base, measured_on: '2099-02-09', weight_kg: 5 }), 'bad_value');
+let results = await works('분기 기록 읽기', () => admin.listResults(2099, 1));
+record('자동 판정이 규칙대로 나옴', !!results && verdicts(results, memberId) === 'baseline,fine,pass,exempt_steps,pending', results && verdicts(results, memberId));
+await works('총무 판정: 벌금을 면제로', () => admin.saveMeasurement({ id: fineId, ruling: 'waived', note: '시험' }));
+await works('총무 판정: 미측정을 벌금으로(확인 필요)', async () => {
+  const row = (await admin.listResults(2099, 1)).find((r) => r.measured_on === '2099-02-02');
+  await admin.saveMeasurement({ id: row.id, ruling: 'fine', needs_check: true });
+});
+results = await admin.listResults(2099, 1);
+record('총무 판정이 자동 판정보다 앞섬', verdicts(results, memberId) === 'baseline,waived,pass,exempt_steps,fine', verdicts(results, memberId));
+let summary = (await works('분기 요약 읽기', () => admin.listSummary()) || []).find((s) => s.year === 2099 && s.member_id === memberId);
+record('요약: 확인 필요 벌금 1건, 시작 75, 마지막 74.5, 최저 74', !!summary && summary.fines === 0 && summary.fines_unconfirmed === 1 && summary.first_kg === 75 && summary.last_kg === 74.5 && summary.min_kg === 74, JSON.stringify(summary));
+const confirmed = await works('확인 필요 한꺼번에 풀기', () => admin.confirmQuarter(2099, 1));
+summary = (await admin.listSummary()).find((s) => s.year === 2099 && s.member_id === memberId);
+record('확정 뒤 벌금 1건으로 잡힘', confirmed === 1 && summary.fines === 1 && summary.fines_unconfirmed === 0, `${confirmed}/${JSON.stringify(summary)}`);
 
-  let list = await works('전체 회원 목록', () => apiA.listMembers());
-  record('전체가 보임(6명 이상)', list && list.length >= 6, list && String(list.length));
-  const pendingB = list && list.find((m) => m.username === b.username);
-  record('B가 가입 신청 목록에 있음', !!pendingB && pendingB.status === 'pending');
+/* ---------- 쉬는 주, 장부 ---------- */
+await works('쉬는 주 넣기', () => admin.addRestWeek('2099-03-02', '시험'));
+await fails('같은 쉬는 주 다시 넣기', () => admin.addRestWeek('2099-03-02', '시험'), 'duplicate');
+await fails('월요일이 아닌 쉬는 주', () => admin.addRestWeek('2099-03-03', '시험'), 'bad_value');
+record('쉬는 주가 목록에 있음', (await admin.listRestWeeks()).some((w) => w.week_start === '2099-03-02'));
+await works('쉬는 주 지우기', () => admin.removeRestWeek('2099-03-02'));
+await works('장부: 시상금 넣기', () => admin.addLedgerEntry({ entry_date: '2099-03-31', year: 2099, quarter: 1, kind: 'prize', member_id: memberId, delta_won: -100000, memo: '시험' }));
+await fails('장부: 시상금을 더하는 값으로', () => admin.addLedgerEntry({ entry_date: '2099-03-31', year: 2099, quarter: 1, kind: 'prize', delta_won: 100000 }), 'bad_value');
+const entry = (await admin.listLedger()).find((e) => e.year === 2099 && e.memo === '시험');
+record('장부 내역이 읽힘', !!entry && entry.delta_won === -100000);
 
-  await works('가입 전 회원 추가', () => apiA.addMember('시험회원'));
-  list = await apiA.listMembers();
-  const slot = list.find((m) => m.name === '시험회원');
-  await works('B를 기존 회원과 연결해 승인', () => apiA.approve(pendingB.id, slot.id));
-  list = await apiA.listMembers();
-  const linked = list.find((m) => m.username === b.username);
-  record('연결 뒤 B는 이용 중, 이름은 기존 회원 이름', linked && linked.status === 'active' && linked.name === '시험회원' && linked.id === slot.id);
-  record('신청 줄은 사라짐', !list.find((m) => m.id === pendingB.id));
+/* ---------- 일반 회원 ---------- */
+const member = newApi();
+await works('새 회원이 번호로 들어가기(승인 없이)', () => member.signInWithPin(memberPin));
+const him = await works('새 회원 내 정보', () => member.me());
+record('일반 회원이고 이용 중', !!him && him.id === memberId && him.role === 'member' && him.status === 'active');
+record('전체 회원이 보임', ((await member.listMembers()) || []).length >= 6);
+const ownId = await works('이번 주 내 기록 넣기', () => member.saveMeasurement({ member_id: memberId, measured_on: iso(today), weight_kg: 70.5, ruling: 'pass', year: 2031, quarter: 2 }));
+const mine = ((await member.listResults(today.getFullYear(), Math.floor(today.getMonth() / 3) + 1)) || []).find((r) => r.id === ownId);
+record('판정·분기는 서버가 정함', !!mine && mine.ruling === null && mine.verdict === 'baseline' && mine.year === today.getFullYear() && mine.source === 'app', JSON.stringify(mine && { r: mine.ruling, v: mine.verdict, y: mine.year, s: mine.source }));
+await works('이번 주 내 기록 고치기', () => member.saveMeasurement({ id: ownId, weight_kg: 70.4, steps: 54321 }));
+await fails('지난주 내 기록 넣기', () => member.saveMeasurement({ member_id: memberId, measured_on: iso(lastWeek), weight_kg: 70 }), 'not_allowed');
+await fails('남의 기록 넣기', () => member.saveMeasurement({ member_id: me.id, measured_on: iso(today), weight_kg: 70 }), 'not_allowed');
+await fails('지난 기록 고치기', () => member.saveMeasurement({ id: fineId, weight_kg: 60 }), 'not_allowed');
+await fails('내 기록 지우기', () => member.deleteMeasurement(ownId), 'not_allowed');
+await fails('회원 추가', () => member.addMember('zz_몰래', '0001'), ['not_admin', 'not_allowed']);
+await fails('번호 바꾸기', () => member.setPin(memberId, '0002'), ['not_admin', 'not_allowed']);
+await fails('틀린 입력 횟수 읽기', () => member.loginFailures(), ['not_admin', 'not_allowed']);
+await fails('쉬는 주 넣기', () => member.addRestWeek('2099-03-09', ''), 'not_allowed');
+await fails('장부 넣기', () => member.addLedgerEntry({ entry_date: '2099-03-31', year: 2099, quarter: 1, kind: 'adjust', delta_won: 1 }), 'not_allowed');
+await fails('장부 지우기', () => member.deleteLedgerEntry(entry.id), 'not_allowed');
+await works('남의 정보 수정 시도(오류 없이 무시됨)', () => member.updateMember(me.id, { name: '바꿈' }));
+record('남의 정보는 바뀌지 않음', (await admin.me()).name === me.name);
 
-  const newPw = rand(12);
-  await works('B 비밀번호 다시 정하기', () => apiA.resetPassword(linked.id, newPw));
-  const apiB = newApi();
-  await fails('B 예전 비밀번호 로그인', () => apiB.signIn(b.username, b.password), 'bad_login');
-  await works('B 새 비밀번호 로그인', () => apiB.signIn(b.username, newPw));
-  const listB = await works('B 회원 목록', () => apiB.listMembers());
-  record('승인된 B는 전체가 보임', listB && listB.length >= 6, listB && String(listB.length));
-  await fails('B가 승인 호출', () => apiB.approve(linked.id, null), ['not_allowed', 'db']);
-  await fails('B가 비밀번호 다시 정하기 호출', () => apiB.resetPassword(me.id, rand(12)), 'not_admin');
-  await works('B가 남의 정보 수정 시도(오류 없이 무시됨)', () => apiB.updateMember(me.id, { name: '바꿈' }));
-  const meAgain = await apiA.me();
-  record('남의 정보는 바뀌지 않음', meAgain && meAgain.name === me.name);
-  const finalPw = rand(12);
-  await fails('B 비밀번호 변경: 현재 비밀번호 틀림', () => apiB.changeMyPassword(b.username, 'wrong-' + rand(4), finalPw), 'bad_current_password');
-  await works('B 비밀번호 변경', () => apiB.changeMyPassword(b.username, newPw, finalPw));
-
-  await works('B를 모임에서 빼기', () => apiA.updateMember(linked.id, { status: 'inactive', left_at: new Date().toISOString() }));
-  const listB2 = await works('빠진 B의 회원 목록', () => apiB.listMembers());
-  record('빠진 뒤에는 자기 줄만 보임', listB2 && listB2.length === 1, listB2 && String(listB2.length));
-  await fails('가입한 회원 줄 삭제는 막힘', () => apiA.deleteMember(linked.id), 'not_allowed');
-
-  await works('가입 전 회원 추가(삭제용)', () => apiA.addMember('지울회원'));
-  list = await apiA.listMembers();
-  const gone = list.find((m) => m.name === '지울회원');
-  await works('가입 전 회원 삭제', () => apiA.deleteMember(gone.id));
-  await fails('없는 신청 거절', () => apiA.reject('00000000-0000-0000-0000-000000000000'), 'not_pending');
-} else {
-  console.log('사용: node tools/smoke.mjs phase1|phase2 <상태파일>');
-  process.exit(2);
-}
+/* ---------- 빼기와 지우기 ---------- */
+await works('장부 내역 지우기', () => admin.deleteLedgerEntry(entry.id));
+await works('기록 지우기(총무)', () => admin.deleteMeasurement(ownId));
+await works('회원을 모임에서 빼기', () => admin.updateMember(memberId, { status: 'inactive', left_at: new Date().toISOString() }));
+record('빠진 뒤에는 자기 줄만 보임', ((await member.listMembers()) || []).length === 1);
+await fails('빠진 회원은 기록을 읽지 못함', async () => {
+  const got = await member.listResults(2099, 1);
+  if (got.length === 0) throw Object.assign(new Error('empty'), { code: 'empty' });
+}, ['empty', 'not_allowed']);
+await fails('빠진 회원의 번호로는 못 들어감', () => newApi().signInWithPin(memberPin), 'bad_pin');
+await fails('들어온 적 있는 회원 줄 삭제는 막힘', () => admin.deleteMember(memberId), 'not_allowed');
+const spareId = await works('회원 추가(삭제용)', () => admin.addMember('zz_지울', sparePin));
+await works('들어온 적 없는 회원 삭제', () => admin.deleteMember(spareId));
+await works('로그아웃', () => admin.signOut());
+record('로그아웃 뒤에는 로그인 상태가 없음', !(await admin.currentUserId()));
 
 console.log(rows.join('\n'));
 console.log(failed === 0 ? `\n모두 통과 (${rows.length}건)` : `\n실패 ${failed}건 / ${rows.length}건`);

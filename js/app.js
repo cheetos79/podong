@@ -1,39 +1,50 @@
-import { SUPABASE_URL, SUPABASE_KEY, EMAIL_DOMAIN } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { createApi } from './api.js';
 
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet');
 const $toast = document.getElementById('toast');
 
+const FINE_WON = 10000;
+
 const state = {
   api: null,
   me: null,
   members: [],
   targets: {},
-  period: { year: 0, quarter: 0 },
-  authMode: 'in',
+  period: { year: 0, quarter: 0 }, // 다음 측정일이 속한 분기(목표 카드)
+  now: { year: 0, quarter: 0 },    // 오늘이 속한 분기(이번 주 기록)
+  view: null,                      // 기록 탭에서 보고 있는 분기
+  results: {},                     // '2026-4' → 그 분기 기록
+  summary: [],
+  ledger: [],
+  restWeeks: [],
+  failures: null,
   route: 'home',
   notice: '',
   loadError: false,
 };
 
 const MESSAGES = {
-  bad_login: '아이디 또는 비밀번호가 맞지 않습니다.',
-  username_taken: '이미 쓰고 있는 아이디입니다.',
-  bad_username: '아이디는 영문 소문자, 숫자, 밑줄로 3~20자를 정해 주세요.',
-  bad_password: '비밀번호는 8자 이상으로 정해 주세요. 아이디와 같으면 안 됩니다.',
+  bad_pin: '번호가 맞지 않습니다. 휴대폰 번호 뒷 4자리를 확인해 주세요.',
+  locked: '틀린 입력이 여러 번 있어 잠시 막아 두었습니다. 15분쯤 뒤에 다시 해 주세요.',
+  pin_format: '번호는 숫자 4자리로 적어 주세요.',
+  pin_taken: '다른 회원이 이미 쓰는 번호입니다. 다른 4자리로 정해 주세요.',
   bad_name: '이름을 1~20자로 적어 주세요.',
-  password_mismatch: '새 비밀번호 두 칸이 서로 다릅니다.',
-  too_many_pending: '기다리는 가입 신청이 많습니다. 총무에게 알려 주세요.',
   not_admin: '총무만 할 수 있는 일입니다.',
-  not_allowed: '총무만 할 수 있는 일입니다.',
+  not_allowed: '지금은 할 수 없는 일입니다. 본인은 이번 주 자기 기록만 넣고 고칠 수 있습니다.',
   last_admin: '총무가 한 명뿐이라 바꿀 수 없습니다. 다른 사람을 먼저 총무로 지정하세요.',
-  bad_current_password: '현재 비밀번호가 맞지 않습니다.',
-  same_password: '지금 쓰는 비밀번호와 다르게 정해 주세요.',
-  not_pending: '이미 처리된 신청입니다.',
-  no_account: '아직 가입하지 않은 회원입니다.',
+  has_records: '기록이 있는 회원은 지울 수 없습니다. 모임에서 빼기를 써 주세요.',
   bad_target: '목표 몸무게를 30~200 사이 숫자로 적어 주세요.',
-  duplicate: '이미 목표가 있습니다. 바꾸려면 총무에게 알려 주세요.',
+  target_exists: '이미 목표가 있습니다. 바꾸려면 총무에게 알려 주세요.',
+  bad_weight: '몸무게를 30~250 사이 숫자로 적어 주세요.',
+  bad_steps: '걸음수는 0 이상의 숫자로 적어 주세요.',
+  bad_amount: '금액을 1원 이상 숫자로 적어 주세요.',
+  bad_date: '날짜를 골라 주세요.',
+  bad_value: '값이 범위를 벗어났습니다. 다시 확인해 주세요.',
+  dup_week: '그 주에는 이미 기록이 있습니다. 있는 기록을 눌러 고쳐 주세요.',
+  dup_rest: '이미 쉬는 주로 들어 있습니다.',
+  duplicate: '이미 들어 있습니다.',
   network: '연결에 문제가 있습니다. 잠시 뒤 다시 해 주세요.',
 };
 const messageOf = (e) => MESSAGES[e && e.code] || MESSAGES.network;
@@ -44,15 +55,28 @@ function fail(code) {
   return e;
 }
 
+// 서버가 준 오류 이름을 이 자리에 맞는 이름으로 바꿔 다시 던진다.
+async function renamed(promise, map) {
+  try {
+    return await promise;
+  } catch (e) {
+    throw map[e.code] ? fail(map[e.code]) : e;
+  }
+}
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
 
 const ICON = {
   home: '<path d="M4 11.2 12 4.5l8 6.7V19a1 1 0 0 1-1 1h-4.2v-5.2H9.2V20H5a1 1 0 0 1-1-1z"/>',
+  log: '<path d="M5 20v-8M12 20V5M19 20v-5"/>',
+  ledger: '<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10.5h18M15.5 15h2"/>',
   admin: '<circle cx="9" cy="8" r="3.4"/><path d="M2.6 19.6c0-3.2 2.9-5.6 6.4-5.6s6.4 2.4 6.4 5.6M16 4.9a3.4 3.4 0 0 1 0 6.2M18.2 14.4c1.9.8 3.2 2.7 3.2 5.2"/>',
   me: '<circle cx="12" cy="8" r="3.8"/><path d="M4.4 20c0-3.5 3.4-6.2 7.6-6.2s7.6 2.7 7.6 6.2"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  back: '<path d="m15 6-6 6 6 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
 
@@ -60,91 +84,166 @@ const MARK = (cls = '') => `<img class="mark ${cls}" src="icons/mark.svg" alt="�
 
 /* ---------- 날짜 ---------- */
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseISO = (s) => {
+  const [y, m, d] = String(s).slice(0, 10).split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+const today = () => {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+};
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const mondayOf = (d) => addDays(d, -((d.getDay() + 6) % 7));
+const quarterOf = (d) => ({ year: d.getFullYear(), quarter: Math.floor(d.getMonth() / 3) + 1 });
+const keyOf = (p) => `${p.year}-${p.quarter}`;
+const quarterText = (p) => `${p.year}년 ${p.quarter}분기`;
 
-function nextMeasure(now = new Date()) {
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diff = (8 - today.getDay()) % 7;
-  const target = new Date(today);
-  target.setDate(today.getDate() + diff);
-  const quarter = Math.floor(target.getMonth() / 3) + 1;
+const dateText = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일 ${DAYS[d.getDay()]}요일`;
+const dayText = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일`;
+const dotDate = (d) => `${d.getMonth() + 1}.${d.getDate()}`;
+
+const isRest = (mondayIso) => state.restWeeks.some((w) => w.week_start === mondayIso);
+
+// 다음 측정일. 쉬는 주로 정한 월요일은 건너뛴다.
+function nextMeasure() {
+  const base = today();
+  let target = addDays(base, (8 - base.getDay()) % 7);
+  const skipped = [];
+  while (isRest(iso(target)) && skipped.length < 26) {
+    skipped.push(target);
+    target = addDays(target, 7);
+  }
+  const { quarter } = quarterOf(target);
   const first = new Date(target.getFullYear(), (quarter - 1) * 3, 1);
   first.setDate(1 + ((8 - first.getDay()) % 7));
   const nth = Math.round((target - first) / (7 * 864e5)) + 1;
-  return { diff, target, quarter, nth, todayIndex: (today.getDay() + 6) % 7 };
+  return { diff: Math.round((target - base) / 864e5), target, quarter, nth, skipped, todayIndex: (base.getDay() + 6) % 7 };
 }
 
-const dateText = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일 ${DAYS[d.getDay()]}요일`;
-const shortDate = (iso) => {
-  const d = new Date(iso);
-  return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+/* ---------- 숫자 ---------- */
+const kgText = (kg) => String(Number(kg));
+const won = (n) => `${Math.abs(n).toLocaleString('ko-KR')}원`;
+const signedWon = (n) => `${n < 0 ? '-' : '+'}${won(n)}`;
+
+/* ---------- 판정 ---------- */
+const VERDICT = {
+  baseline: { label: '기준', short: '기준', cls: '' },
+  pass: { label: '통과', short: '통과', cls: 'v-ok' },
+  exempt_target: { label: '목표 면제', short: '목표 면제', cls: 'v-ok' },
+  exempt_steps: { label: '걸음수 면제', short: '걸음 면제', cls: 'v-ok' },
+  fine: { label: '벌금', short: '벌금', cls: 'v-fine' },
+  waived: { label: '면제', short: '면제', cls: '' },
+  pending: { label: '판정 대기', short: '대기', cls: 'v-wait' },
 };
+const RULINGS = ['baseline', 'pass', 'exempt_target', 'exempt_steps', 'fine', 'waived'];
+const verdictChip = (verdict, short = false) => {
+  const v = VERDICT[verdict] || VERDICT.pending;
+  return `<span class="v ${v.cls}">${short ? v.short : v.label}</span>`;
+};
+
+function verdictReason(r) {
+  if (r.ruling) return r.source === 'import' ? '옮겨 온 기록(엑셀, 카톡 기준)' : '총무가 정한 판정';
+  switch (r.verdict) {
+    case 'baseline': return '분기 첫 측정이라 이 몸무게가 기준이 됩니다.';
+    case 'pass': return `분기 최저 ${kgText(r.prev_min)}kg보다 높지 않아 통과입니다.`;
+    case 'exempt_target': return `분기 최저보다 높지만 목표 ${kgText(r.target_kg)}kg보다 낮아 면제입니다.`;
+    case 'exempt_steps': return `분기 최저보다 높지만 ${Number(r.steps).toLocaleString('ko-KR')}보를 걸어 면제입니다.`;
+    case 'fine': return `분기 최저 ${kgText(r.prev_min)}kg보다 높아 벌금 1만원입니다.`;
+    default: return r.weight_kg == null
+      ? '몸무게가 없어 총무 판정을 기다립니다.'
+      : '앞선 주의 몸무게가 비어 있어 자동으로 판정하지 못했습니다. 총무가 판정합니다.';
+  }
+}
 
 /* ---------- 회원 표시 ---------- */
 const COLORS = ['green', 'blue', 'violet', 'coral'];
 const isAdmin = () => !!state.me && state.me.role === 'admin';
 const byId = (id) => state.members.find((m) => m.id === id);
+const nameOf = (id) => (byId(id) ? byId(id).name : '');
 
-function avatar(m, large = false) {
+function avatar(m, size = '') {
   const name = String(m.name || '');
   const glyph = name.length >= 3 ? name[1] : name[0] || '';
   const color = COLORS.includes(m.color) ? ` c-${m.color}` : '';
-  return `<span class="avatar${large ? ' avatar-lg' : ''}${color}" aria-hidden="true">${esc(glyph)}</span>`;
+  return `<span class="avatar${size ? ` avatar-${size}` : ''}${color}" aria-hidden="true">${esc(glyph)}</span>`;
 }
 
-const accountText = (m) => (m.user_id ? `아이디 ${esc(m.username)}` : '아직 가입하지 않음');
+const accessText = (m) => {
+  if (!m.pin_set_at) return '들어오는 번호가 없음';
+  return m.user_id ? '들어온 적 있음' : '아직 들어온 적 없음';
+};
 
-/* ---------- 화면: 로그인 전 ---------- */
+/* ---------- 자료 고르기 ---------- */
+const resultsOf = (p) => state.results[keyOf(p)] || [];
+const findResult = (id) => Object.values(state.results).flat().find((r) => r.id === id);
+const thisMonday = () => iso(mondayOf(today()));
+const weekRows = () => resultsOf(state.now).filter((r) => r.week_start === thisMonday());
+
+function quarterList() {
+  const map = new Map();
+  const add = (p) => map.set(keyOf(p), { year: p.year, quarter: p.quarter });
+  state.summary.forEach(add);
+  state.ledger.forEach(add);
+  add(state.now);
+  return [...map.values()].sort((a, b) => a.year - b.year || a.quarter - b.quarter);
+}
+
+// 장부: 벌금은 확인이 끝난 기록에서 세고, 나머지 돈은 장부 내역에서 더한다.
+function ledgerModel() {
+  const quarters = quarterList().map((p) => ({ ...p, fines: 0, unconfirmed: 0, pending: 0, entries: [], other: 0, balance: 0 }));
+  const at = (p) => quarters.find((x) => x.year === p.year && x.quarter === p.quarter);
+  for (const s of state.summary) {
+    const x = at(s);
+    x.fines += s.fines;
+    x.unconfirmed += s.fines_unconfirmed;
+    x.pending += s.pending;
+  }
+  for (const e of state.ledger) {
+    const x = at(e);
+    x.entries.push(e);
+    x.other += e.delta_won;
+  }
+  let balance = 0;
+  for (const x of quarters) {
+    balance += x.fines * FINE_WON + x.other;
+    x.balance = balance;
+  }
+  const total = (field) => quarters.reduce((sum, x) => sum + x[field], 0);
+  return { quarters, balance, fines: total('fines'), unconfirmed: total('unconfirmed'), pending: total('pending') };
+}
+
+/* ---------- 화면: 들어오기 전 ---------- */
 function viewAuth() {
-  const signUp = state.authMode === 'up';
-  const fields = signUp
-    ? `<label class="field"><span class="field-label">이름</span>
-         <input class="input" name="name" maxlength="20" autocomplete="name" required></label>
-       <label class="field"><span class="field-label">아이디</span>
-         <input class="input" name="username" maxlength="20" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-         <p class="hint">영문 소문자, 숫자, 밑줄로 3~20자</p></label>
-       <label class="field"><span class="field-label">비밀번호</span>
-         <input class="input" type="password" name="password" maxlength="72" autocomplete="new-password" required>
-         <p class="hint">8자 이상</p></label>
-       <label class="field"><span class="field-label">비밀번호 확인</span>
-         <input class="input" type="password" name="password2" maxlength="72" autocomplete="new-password" required></label>`
-    : `<label class="field"><span class="field-label">아이디</span>
-         <input class="input" name="username" maxlength="20" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-       <label class="field"><span class="field-label">비밀번호</span>
-         <input class="input" type="password" name="password" maxlength="72" autocomplete="current-password" required></label>`;
-
   return `<main class="auth"><div class="auth-box">
     <div class="brand">
       ${MARK('mark-stamp')}
       <p class="brand-name">포동포동</p>
-      <p class="brand-tag">4명이 동의한 4사람의 동행</p>
     </div>
     <div class="card">
       ${state.notice ? `<p class="notice">${esc(state.notice)}</p>` : ''}
-      <div class="seg" role="tablist">
-        <button type="button" role="tab" aria-selected="${!signUp}" data-act="auth-mode" data-mode="in">로그인</button>
-        <button type="button" role="tab" aria-selected="${signUp}" data-act="auth-mode" data-mode="up">가입</button>
-      </div>
-      <form data-form="${signUp ? 'signup' : 'login'}" novalidate>
-        ${fields}
+      <form data-form="login" novalidate>
+        <label class="pin-label" for="pin">휴대폰 번호 뒷 4자리</label>
+        <div class="pin">
+          <input class="pin-input" id="pin" name="pin" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" data-digits autofocus>
+          <div class="pin-cells" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        </div>
         <p class="form-error" role="alert"></p>
-        <button class="btn btn-primary btn-block" type="submit">${signUp ? '가입 신청' : '로그인'}</button>
-        ${signUp ? '<p class="hint" style="text-align:center;margin-top:12px">총무가 승인하면 이용할 수 있습니다.</p>' : ''}
+        <button class="btn btn-primary btn-block" type="submit">들어가기</button>
+        <p class="hint pin-hint">한 번 들어오면 이 기기에서는 다시 묻지 않습니다.</p>
       </form>
     </div>
   </div></main>`;
 }
 
-function viewGate(kind) {
-  const pending = kind === 'pending';
+function viewGate() {
   return `<main class="auth"><div class="auth-box">
     ${MARK()}
-    <h1 class="gate-title">${pending ? '가입 신청을 보냈습니다' : '이용이 중지되었습니다'}</h1>
-    <p class="gate-text">${pending
-      ? `${esc(state.me.name)}님, 총무가 승인하면 바로 이용할 수 있습니다.`
-      : '모임에서 빠진 상태입니다. 다시 들어오려면 총무에게 알려 주세요.'}</p>
+    <h1 class="gate-title">이용이 중지되었습니다</h1>
+    <p class="gate-text">모임에서 빠진 상태입니다. 다시 들어오려면 총무에게 알려 주세요.</p>
     <div class="btn-row">
-      ${pending ? '<button class="btn btn-primary btn-block" data-act="recheck">승인됐는지 확인</button>' : ''}
-      <button class="btn btn-block" data-act="logout">로그아웃</button>
+      <button class="btn btn-block" data-act="logout">나가기</button>
     </div>
   </div></main>`;
 }
@@ -161,35 +260,71 @@ function viewError() {
 /* ---------- 화면: 홈 ---------- */
 function cardNext() {
   const n = nextMeasure();
+  const restNow = isRest(thisMonday());
   const days = ['월', '화', '수', '목', '금', '토', '일'].map((label, i) => {
-    const cls = ['day', i === 0 ? 'measure' : '', i === n.todayIndex ? 'today' : ''].filter(Boolean).join(' ');
+    const cls = ['day', i === 0 && !restNow ? 'measure' : '', i === n.todayIndex ? 'today' : ''].filter(Boolean).join(' ');
     return `<span class="${cls}"><i></i>${label}</span>`;
   }).join('');
   const main = n.diff === 0
     ? '<span class="next-num">오늘</span><span class="next-unit">측정하는 날</span>'
     : `<span class="next-num">${n.diff}</span><span class="next-unit">일 남음</span>`;
+  const skipped = n.skipped.length
+    ? `<p class="next-skip">${n.skipped.map(dayText).join(', ')}은 쉬는 주라 건너뜁니다.</p>` : '';
   return `<section class="card">
     <div class="card-head"><h2 class="card-title">다음 측정</h2><span class="chip">${n.quarter}분기 ${n.nth}번째 월요일</span></div>
     <div class="next-main">${main}</div>
     <p class="next-date">${dateText(n.target)}</p>
+    ${skipped}
     <div class="week" role="img" aria-label="이번 주. 초록 점이 측정하는 월요일, 테두리가 오늘">${days}</div>
   </section>`;
 }
 
-function memberRows(list, { clickable = false } = {}) {
-  return `<ul class="rows">${list.map((m) => {
-    const inner = `${avatar(m)}
-      <span class="row-main">
-        <span class="row-name">${esc(m.name)}${m.role === 'admin' ? '<span class="badge badge-admin">총무</span>' : ''}</span>
-        <span class="row-meta">${accountText(m)}</span>
-      </span>`;
-    return clickable
-      ? `<li><button class="row" data-act="open-member" data-id="${esc(m.id)}">${inner}<span class="row-end">${icon('chevron')}</span></button></li>`
-      : `<li><div class="row">${inner}${m.id === state.me.id ? '<span class="row-end">나</span>' : ''}</div></li>`;
-  }).join('')}</ul>`;
-}
+// 이번 주 기록. 본인은 여기서 자기 몸무게를 넣고 고친다.
+function cardWeek(active) {
+  const monday = mondayOf(today());
+  const rest = state.restWeeks.find((w) => w.week_start === iso(monday));
+  const head = `<div class="card-head"><h2 class="card-title">이번 주 기록</h2><span class="badge">${dayText(monday)} 주</span></div>`;
+  if (rest) {
+    return `<section class="card">${head}
+      <p class="week-rest">이번 주는 쉬는 주입니다.</p>
+      <p class="card-note">${rest.reason ? esc(rest.reason) : '측정과 판정이 없습니다.'}</p>
+    </section>`;
+  }
+  const rows = weekRows();
+  const mine = rows.find((r) => r.member_id === state.me.id);
+  const myWeights = resultsOf(state.now).filter((r) => r.member_id === state.me.id && r.weight_kg != null).map((r) => r.weight_kg);
+  const facts = [
+    myWeights.length ? `이번 분기 최저 ${kgText(Math.min(...myWeights))}kg` : '',
+    mine && mine.target_kg != null ? `목표 ${kgText(mine.target_kg)}kg 미만` : '',
+  ].filter(Boolean).join(', ');
 
-const kgText = (kg) => String(Number(kg));
+  let top;
+  if (mine && mine.weight_kg != null) {
+    top = `<div class="next-main"><span class="next-num">${esc(kgText(mine.weight_kg))}</span><span class="next-unit">kg</span>${verdictChip(mine.verdict)}</div>
+      ${facts ? `<p class="next-date">${facts}</p>` : ''}
+      <button class="btn btn-sm week-edit" data-act="open-entry">고치기</button>`;
+  } else {
+    top = `${mine ? `<p class="week-rest">몸무게가 아직 없습니다 ${verdictChip(mine.verdict)}</p>` : ''}
+      <button class="btn btn-primary btn-block" data-act="open-entry">이번 주 몸무게 기록하기</button>
+      ${facts ? `<p class="hint week-facts">${facts}</p>` : ''}`;
+  }
+
+  const others = active.filter((m) => m.id !== state.me.id).map((m) => {
+    const r = rows.find((x) => x.member_id === m.id);
+    const end = r
+      ? `<span class="week-kg">${r.weight_kg != null ? `<b>${esc(kgText(r.weight_kg))}</b>kg` : '<i>몸무게 없음</i>'}</span>${verdictChip(r.verdict)}`
+      : '<span class="row-end">아직 없음</span>';
+    const inner = `${avatar(m)}<span class="row-main"><span class="row-name">${esc(m.name)}${r && r.needs_check ? '<span class="dot-check" title="확인 필요"></span>' : ''}</span></span>${end}`;
+    return r
+      ? `<li><button class="row" data-act="open-cell" data-id="${esc(r.id)}">${inner}</button></li>`
+      : `<li><div class="row">${inner}</div></li>`;
+  }).join('');
+
+  return `<section class="card">${head}
+    <div class="week-me">${top}</div>
+    ${others ? `<ul class="rows week-others">${others}</ul>` : ''}
+  </section>`;
+}
 
 // 분기 목표 몸무게. 총무는 누구 것이든, 본인은 아직 없을 때 한 번 정할 수 있다.
 function cardTargets(active) {
@@ -203,7 +338,6 @@ function cardTargets(active) {
     const inner = `${avatar(m)}
       <span class="row-main">
         <span class="row-name">${esc(m.name)}${m.role === 'admin' ? '<span class="badge badge-admin">총무</span>' : ''}${mine ? '<span class="badge">나</span>' : ''}</span>
-        ${m.user_id ? '' : '<span class="row-meta">아직 가입하지 않음</span>'}
       </span>${end}`;
     return canSet
       ? `<li><button class="row" data-act="open-target" data-id="${esc(m.id)}">${inner}</button></li>`
@@ -218,14 +352,13 @@ function cardTargets(active) {
 
 function viewHome() {
   const active = state.members.filter((m) => m.status === 'active');
-  const waiting = state.members.filter((m) => m.status === 'pending').length;
   return `<header class="page-head">
       <h1 class="page-title">${esc(state.me.name)}님, 안녕하세요</h1>
       <p class="page-sub">포동포동 ${active.length}명이 함께하고 있습니다.</p>
     </header>
     <div class="stack">
-      ${isAdmin() && waiting ? `<div class="alert"><span>가입 신청 ${waiting}건이 기다리고 있습니다</span><a class="btn btn-sm btn-primary" href="#admin">확인하기</a></div>` : ''}
       ${cardNext()}
+      ${cardWeek(active)}
       ${cardTargets(active)}
       <section class="card">
         <div class="card-head"><h2 class="card-title">모임 규칙</h2></div>
@@ -240,41 +373,216 @@ function viewHome() {
     </div>`;
 }
 
-/* ---------- 화면: 관리 ---------- */
-function viewAdmin() {
-  const pending = state.members.filter((m) => m.status === 'pending');
-  const active = state.members.filter((m) => m.status === 'active');
-  const left = state.members.filter((m) => m.status === 'inactive');
+/* ---------- 화면: 기록 ---------- */
+function quarterNav() {
+  const list = quarterList();
+  const i = list.findIndex((p) => keyOf(p) === keyOf(state.view));
+  return `<div class="qnav">
+    <button class="icon-btn" data-act="quarter-move" data-step="-1" aria-label="앞 분기" ${i <= 0 ? 'disabled' : ''}>${icon('back')}</button>
+    <span class="qnav-label">${quarterText(state.view)}</span>
+    <button class="icon-btn" data-act="quarter-move" data-step="1" aria-label="다음 분기" ${i < 0 || i >= list.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button>
+  </div>`;
+}
 
-  const pendingCard = pending.length
-    ? `<ul class="rows">${pending.map((m) => `<li><div class="row">
-          ${avatar(m)}
-          <span class="row-main">
-            <span class="row-name">${esc(m.name)}<span class="badge badge-wait">승인 대기</span></span>
-            <span class="row-meta">아이디 ${esc(m.username)}, ${shortDate(m.created_at)} 신청</span>
-          </span>
-          <button class="btn btn-sm btn-primary" data-act="open-approve" data-id="${esc(m.id)}">살펴보기</button>
-        </div></li>`).join('')}</ul>`
-    : '<p class="card-note">기다리는 가입 신청이 없습니다.</p>';
+function viewLog() {
+  const rows = resultsOf(state.view);
+  const stats = state.summary.filter((s) => keyOf(s) === keyOf(state.view));
+  const cols = state.members.filter((m) => m.status === 'active' || rows.some((r) => r.member_id === m.id));
+
+  // 분기 요약: 시작 → 최근, 시작 대비 변화, 벌금 횟수
+  const changes = stats.filter((s) => s.first_kg != null && s.weighed >= 2).map((s) => ({ id: s.member_id, rate: s.last_kg / s.first_kg - 1 }));
+  const best = changes.length >= 2 ? changes.reduce((a, b) => (b.rate < a.rate ? b : a)) : null;
+  const isNow = keyOf(state.view) === keyOf(state.now);
+  const summaryRows = cols.map((m) => {
+    const s = stats.find((x) => x.member_id === m.id);
+    const change = changes.find((c) => c.id === m.id);
+    const meta = s && s.first_kg != null
+      ? `시작 ${kgText(s.first_kg)}kg, 최근 ${kgText(s.last_kg)}kg`
+      : '몸무게 기록 없음';
+    const fines = s ? s.fines : 0;
+    const extra = s && s.fines_unconfirmed ? `, 확인 필요 ${s.fines_unconfirmed}회` : '';
+    return `<li><div class="row">${avatar(m)}
+      <span class="row-main">
+        <span class="row-name">${esc(m.name)}${best && best.id === m.id && best.rate < 0 ? `<span class="badge badge-lead">${isNow ? '지금 1위' : '감량 1위'}</span>` : ''}</span>
+        <span class="row-meta">${meta}</span>
+      </span>
+      <span class="delta"><b>${change ? `${change.rate > 0 ? '+' : ''}${(change.rate * 100).toFixed(1)}%` : '-'}</b><small>벌금 ${fines}회${extra}</small></span>
+    </div></li>`;
+  }).join('');
+  const fineCount = stats.reduce((sum, s) => sum + s.fines, 0);
+  const toCheck = stats.reduce((sum, s) => sum + s.to_check, 0);
+
+  // 주별 표: 최근 주가 위
+  const start = new Date(state.view.year, (state.view.quarter - 1) * 3, 1);
+  const end = new Date(state.view.year, state.view.quarter * 3, 0);
+  const weeks = new Map();
+  for (const r of rows) {
+    if (!weeks.has(r.week_start)) weeks.set(r.week_start, { label: r.measured_on, cells: {} });
+    const w = weeks.get(r.week_start);
+    if (r.measured_on < w.label) w.label = r.measured_on;
+    w.cells[r.member_id] = r;
+  }
+  for (const w of state.restWeeks) {
+    const d = parseISO(w.week_start);
+    if (d >= start && d <= end && !weeks.has(w.week_start)) weeks.set(w.week_start, { label: w.week_start, rest: w });
+  }
+  const body = [...weeks.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([weekStart, w]) => {
+    const head = `<th scope="row">${dotDate(parseISO(w.label))}</th>`;
+    if (w.rest) return `<tr class="rest">${head}<td colspan="${cols.length}">쉬는 주${w.rest.reason ? ` (${esc(w.rest.reason)})` : ''}</td></tr>`;
+    const cells = cols.map((m) => {
+      const r = w.cells[m.id];
+      if (r) {
+        return `<td><button class="cell${r.needs_check ? ' chk' : ''}" data-act="open-cell" data-id="${esc(r.id)}" aria-label="${esc(m.name)} ${dotDate(parseISO(r.measured_on))}">
+          <b>${r.weight_kg != null ? esc(kgText(r.weight_kg)) : '-'}</b>${verdictChip(r.verdict, true)}</button></td>`;
+      }
+      return isAdmin()
+        ? `<td><button class="cell cell-add" data-act="open-record-new" data-member="${esc(m.id)}" data-date="${esc(weekStart)}" aria-label="${esc(m.name)} 기록 넣기">${icon('plus')}</button></td>`
+        : '<td><span class="cell cell-none">-</span></td>';
+    }).join('');
+    return `<tr>${head}${cells}</tr>`;
+  }).join('');
+
+  const table = weeks.size
+    ? `<div class="log-wrap"><table class="log" style="--cols:${cols.length}">
+        <thead><tr><th></th>${cols.map((m) => `<th scope="col">${avatar(m, 'sm')}<span>${esc(m.name)}</span></th>`).join('')}</tr></thead>
+        <tbody>${body}</tbody>
+      </table></div>
+      <p class="legend">${verdictChip('pass')}${verdictChip('exempt_target')}${verdictChip('fine')}${verdictChip('pending')}<span><i class="dot-check"></i>확인 필요</span></p>`
+    : '<p class="card-note">이 분기에는 아직 기록이 없습니다.</p>';
+
+  const check = toCheck
+    ? (isAdmin()
+      ? `<div class="alert"><span>확인이 필요한 기록 ${toCheck}건. 칸을 눌러 살펴보세요.</span><button class="btn btn-sm btn-primary" data-act="ask-confirm-quarter">모두 확인</button></div>`
+      : `<div class="alert"><span>총무 확인을 기다리는 기록이 ${toCheck}건 있습니다.</span></div>`)
+    : '';
 
   return `<header class="page-head">
-      <h1 class="page-title">관리</h1>
-      <p class="page-sub">가입을 승인하고 회원을 더하거나 뺍니다.</p>
+      <h1 class="page-title">기록</h1>
+      <p class="page-sub">분기마다 첫 몸무게가 기준이고, 그 분기 최저보다 높으면 벌금입니다.</p>
+    </header>
+    <div class="stack">
+      ${quarterNav()}
+      ${check}
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">분기 요약</h2><span class="chip chip-plain">벌금 ${fineCount}회 ${won(fineCount * FINE_WON)}</span></div>
+        <ul class="rows">${summaryRows}</ul>
+        <p class="card-foot">퍼센트는 분기 첫 몸무게와 가장 최근 몸무게를 견준 값입니다.</p>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">주별 기록</h2>
+          ${isAdmin() ? '<button class="btn btn-sm" data-act="open-record-new">기록 넣기</button>' : ''}</div>
+        ${table}
+      </section>
+    </div>`;
+}
+
+/* ---------- 화면: 장부 ---------- */
+const KIND = { opening: '넘어온 돈', prize: '시상금', expense: '지출', adjust: '조정' };
+
+function viewLedger() {
+  const model = ledgerModel();
+  const notes = [
+    model.unconfirmed ? `확인이 필요한 벌금 ${model.unconfirmed}회(${won(model.unconfirmed * FINE_WON)})는 아직 넣지 않았습니다.` : '',
+    model.pending ? `판정을 기다리는 기록이 ${model.pending}건 있습니다.` : '',
+  ].filter(Boolean);
+
+  const quarterRows = [...model.quarters].reverse().map((x) => {
+    const parts = [`벌금 ${x.fines}회 ${signedWon(x.fines * FINE_WON)}`];
+    if (x.other) parts.push(`그 밖 ${signedWon(x.other)}`);
+    if (x.unconfirmed) parts.push(`확인 필요 ${x.unconfirmed}회`);
+    return `<li><button class="row" data-act="open-quarter" data-year="${x.year}" data-quarter="${x.quarter}">
+      <span class="row-main"><span class="row-name">${quarterText(x)}</span><span class="row-meta">${parts.join(', ')}</span></span>
+      <span class="amt">${x.balance < 0 ? '-' : ''}${won(x.balance)}</span><span class="row-end">${icon('chevron')}</span>
+    </button></li>`;
+  }).join('');
+
+  const people = state.members.map((m) => {
+    const mine = state.summary.filter((s) => s.member_id === m.id);
+    return { m, fines: mine.reduce((sum, s) => sum + s.fines, 0), unconfirmed: mine.reduce((sum, s) => sum + s.fines_unconfirmed, 0) };
+  }).filter((p) => p.m.status === 'active' || p.fines || p.unconfirmed);
+  const peopleRows = people.map((p) => `<li><div class="row">${avatar(p.m)}
+      <span class="row-main"><span class="row-name">${esc(p.m.name)}</span>
+        <span class="row-meta">${p.fines}회${p.unconfirmed ? `, 확인 필요 ${p.unconfirmed}회` : ''}</span></span>
+      <span class="amt">${won(p.fines * FINE_WON)}</span>
+    </div></li>`).join('');
+
+  return `<header class="page-head">
+      <h1 class="page-title">장부</h1>
+      <p class="page-sub">벌금은 기록에서 자동으로 세고, 시상금과 지출은 총무가 적습니다.</p>
     </header>
     <div class="stack">
       <section class="card">
-        <div class="card-head"><h2 class="card-title">가입 신청</h2></div>
-        ${pendingCard}
+        <div class="card-head"><h2 class="card-title">지금 잔액</h2><span class="chip chip-plain">벌금 ${model.fines}회</span></div>
+        <div class="next-main money"><span class="next-num">${model.balance < 0 ? '-' : ''}${Math.abs(model.balance).toLocaleString('ko-KR')}</span><span class="next-unit">원</span></div>
+        <p class="next-date">확인이 끝난 기록만 더한 금액입니다.</p>
+        ${notes.map((t) => `<p class="ledger-note">${t}</p>`).join('')}
       </section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">분기별</h2>
+          ${isAdmin() ? '<button class="btn btn-sm" data-act="open-ledger-add">내역 넣기</button>' : ''}</div>
+        <ul class="rows">${quarterRows}</ul>
+        <p class="card-foot">오른쪽 금액은 그 분기가 끝났을 때의 잔액입니다.</p>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">사람별 벌금</h2></div>
+        <ul class="rows">${peopleRows}</ul>
+      </section>
+    </div>`;
+}
+
+/* ---------- 화면: 관리 ---------- */
+function memberRows(list) {
+  return `<ul class="rows">${list.map((m) => `<li><button class="row" data-act="open-member" data-id="${esc(m.id)}">${avatar(m)}
+      <span class="row-main">
+        <span class="row-name">${esc(m.name)}${m.role === 'admin' ? '<span class="badge badge-admin">총무</span>' : ''}</span>
+        <span class="row-meta">${accessText(m)}</span>
+      </span><span class="row-end">${icon('chevron')}</span></button></li>`).join('')}</ul>`;
+}
+
+function viewAdmin() {
+  const active = state.members.filter((m) => m.status === 'active');
+  const left = state.members.filter((m) => m.status === 'inactive');
+  const toCheck = state.summary.reduce((sum, s) => sum + s.to_check, 0);
+  const from = iso(addDays(mondayOf(today()), -28));
+  const rests = state.restWeeks.filter((w) => w.week_start >= from);
+  const restRows = rests.length
+    ? `<ul class="rows">${rests.map((w) => `<li><div class="row">
+        <span class="row-main"><span class="row-name">${dayText(parseISO(w.week_start))} 주</span>
+          <span class="row-meta">${w.reason ? esc(w.reason) : '사유 없음'}</span></span>
+        <button class="btn btn-sm" data-act="ask-remove-rest" data-week="${esc(w.week_start)}">빼기</button>
+      </div></li>`).join('')}</ul>`
+    : '<p class="card-note">정해 둔 쉬는 주가 없습니다.</p>';
+
+  return `<header class="page-head">
+      <h1 class="page-title">관리</h1>
+      <p class="page-sub">회원과 들어오는 번호, 쉬는 주를 정합니다.</p>
+    </header>
+    <div class="stack">
+      ${toCheck ? `<div class="alert"><span>확인이 필요한 기록 ${toCheck}건이 있습니다</span><a class="btn btn-sm btn-primary" href="#log">기록 보기</a></div>` : ''}
       <section class="card">
         <div class="card-head"><h2 class="card-title">회원 ${active.length}명</h2>
           <button class="btn btn-sm" data-act="open-add">회원 추가</button></div>
-        ${memberRows(active, { clickable: true })}
+        ${memberRows(active)}
+        <p class="card-foot">이름과 휴대폰 번호 뒷 4자리만 넣으면 그 사람이 바로 들어올 수 있습니다.</p>
       </section>
       ${left.length ? `<section class="card">
         <div class="card-head"><h2 class="card-title">모임에서 빠진 사람</h2></div>
-        ${memberRows(left, { clickable: true })}
+        ${memberRows(left)}
       </section>` : ''}
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">쉬는 주</h2>
+          <button class="btn btn-sm" data-act="open-rest">쉬는 주 넣기</button></div>
+        ${restRows}
+        <p class="card-foot">쉬는 주에는 측정과 판정이 없고, 다음 측정일 계산에서도 빠집니다.</p>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">들어오기 보안</h2></div>
+        <dl class="defs">
+          <dt>틀린 번호</dt><dd>${state.failures == null ? '불러오지 못함' : `지난 7일 동안 ${state.failures}번`}</dd>
+          <dt>잠금</dt><dd>같은 곳에서 15분 안에 5번 틀리면 잠시 막습니다</dd>
+        </dl>
+        <p class="card-foot">모르는 틀린 입력이 많으면 누군가 번호를 맞혀 보는 것일 수 있습니다.</p>
+      </section>
     </div>`;
 }
 
@@ -284,17 +592,18 @@ function viewMe() {
   return `<header class="page-head"><h1 class="page-title">내 정보</h1></header>
     <div class="stack">
       <section class="card profile">
-        ${avatar(m, true)}
+        ${avatar(m, 'lg')}
         <div>
           <p class="profile-name">${esc(m.name)}${m.role === 'admin' ? '<span class="badge badge-admin">총무</span>' : ''}</p>
-          <p class="row-meta">아이디 ${esc(m.username)}</p>
+          <p class="row-meta">휴대폰 번호 뒷 4자리로 들어옵니다</p>
         </div>
       </section>
       <section class="card">
         <ul class="rows">
-          <li><button class="row" data-act="open-password"><span class="row-main"><span class="row-name">비밀번호 바꾸기</span></span><span class="row-end">${icon('chevron')}</span></button></li>
-          <li><button class="row" data-act="logout"><span class="row-main"><span class="row-name">로그아웃</span></span></button></li>
+          <li><button class="row" data-act="logout"><span class="row-main"><span class="row-name">이 기기에서 나가기</span>
+            <span class="row-meta">다시 들어올 때 번호 4자리를 묻습니다</span></span></button></li>
         </ul>
+        <p class="card-foot">번호를 바꾸려면 총무에게 알려 주세요.</p>
       </section>
     </div>`;
 }
@@ -302,11 +611,13 @@ function viewMe() {
 function viewShell() {
   const tabs = [
     { id: 'home', label: '홈', icon: 'home' },
+    { id: 'log', label: '기록', icon: 'log' },
+    { id: 'ledger', label: '장부', icon: 'ledger' },
     ...(isAdmin() ? [{ id: 'admin', label: '관리', icon: 'admin' }] : []),
     { id: 'me', label: '내 정보', icon: 'me' },
   ];
   const route = tabs.some((t) => t.id === state.route) ? state.route : 'home';
-  const body = route === 'admin' ? viewAdmin() : route === 'me' ? viewMe() : viewHome();
+  const body = { home: viewHome, log: viewLog, ledger: viewLedger, admin: viewAdmin, me: viewMe }[route]();
   return `<div class="shell">
     <main class="page">${body}</main>
     <nav class="tabbar" aria-label="메뉴">
@@ -320,15 +631,18 @@ function render() {
   let html;
   if (state.loadError) html = viewError();
   else if (!state.me) html = viewAuth();
-  else if (state.me.status !== 'active') html = viewGate(state.me.status);
+  else if (state.me.status !== 'active') html = viewGate();
   else html = viewShell();
   $app.innerHTML = html;
+  const first = $app.querySelector('[autofocus]');
+  if (first) first.focus();
 }
 
 /* ---------- 아래 창 ---------- */
 function openSheet(html) {
   $sheet.innerHTML = `<div class="sheet-body"><div class="sheet-grip"></div>${html}</div>`;
   if (!$sheet.open) $sheet.showModal();
+  $sheet.scrollTop = 0;
 }
 function closeSheet() {
   if ($sheet.open) $sheet.close();
@@ -342,28 +656,25 @@ function toast(text) {
   toastTimer = setTimeout(() => $toast.classList.remove('show'), 2600);
 }
 
-function sheetApprove(m) {
-  const slots = state.members.filter((x) => x.status === 'active' && !x.user_id);
-  const guess = slots.find((x) => x.name === m.name);
-  openSheet(`<h2 class="sheet-title">${esc(m.name)}님의 가입 신청</h2>
-    <p class="sheet-sub">아이디 ${esc(m.username)}. 이 사람이 누구인지 골라 주세요.</p>
-    <form data-form="approve" data-id="${esc(m.id)}">
-      ${slots.map((x) => `<label class="opt"><input type="radio" name="link" value="${esc(x.id)}" ${guess && guess.id === x.id ? 'checked' : ''}>
-        <span>${esc(x.name)}<small>이미 있는 회원과 연결합니다</small></span></label>`).join('')}
-      <label class="opt"><input type="radio" name="link" value="" ${guess ? '' : 'checked'}>
-        <span>새 회원<small>${esc(m.name)} 이름으로 새로 더합니다</small></span></label>
-      <p class="form-error" role="alert"></p>
-      <div class="btn-row">
-        <button class="btn btn-primary btn-block" type="submit">승인</button>
-        <button class="btn btn-danger btn-block" type="button" data-act="confirm-reject" data-id="${esc(m.id)}">거절</button>
-      </div>
-    </form>`);
+function sheetConfirm({ title, text, action, data = {}, label, danger = true }) {
+  const attrs = Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ');
+  openSheet(`<h2 class="sheet-title">${title}</h2>
+    <p class="sheet-sub">${text}</p>
+    <p class="form-error" role="alert" id="sheet-error"></p>
+    <div class="btn-row">
+      <button class="btn ${danger ? 'btn-danger' : 'btn-primary'} btn-block" data-act="${action}" ${attrs}>${label}</button>
+      <button class="btn btn-block" data-act="close-sheet">취소</button>
+    </div>`);
 }
+
+const pinField = (hint) => `<label class="field"><span class="field-label">휴대폰 번호 뒷 4자리</span>
+  <input class="input input-pin" name="pin" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" data-digits required>
+  <p class="hint">${hint}</p></label>`;
 
 function sheetMember(m) {
   const self = m.id === state.me.id;
   openSheet(`<h2 class="sheet-title">${esc(m.name)}</h2>
-    <p class="sheet-sub">${accountText(m)}${m.status === 'inactive' ? ', 모임에서 빠짐' : ''}</p>
+    <p class="sheet-sub">${accessText(m)}${m.status === 'inactive' ? ', 모임에서 빠짐' : ''}</p>
     <form data-form="rename" data-id="${esc(m.id)}">
       <label class="field"><span class="field-label">이름</span>
         <input class="input" name="name" maxlength="20" value="${esc(m.name)}" required></label>
@@ -371,33 +682,34 @@ function sheetMember(m) {
       <button class="btn btn-block" type="submit">이름 저장</button>
     </form>
     <ul class="rows sheet-group">
+      <li><button class="row" data-act="open-pin" data-id="${esc(m.id)}"><span class="row-main"><span class="row-name">들어오는 번호 ${m.pin_set_at ? '바꾸기' : '정하기'}</span></span><span class="row-end">${icon('chevron')}</span></button></li>
       ${m.status === 'active' ? `<li><button class="row" data-act="toggle-admin" data-id="${esc(m.id)}"><span class="row-main"><span class="row-name">${m.role === 'admin' ? '총무 해제' : '총무로 지정'}</span></span></button></li>` : ''}
-      ${m.user_id ? `<li><button class="row" data-act="open-reset" data-id="${esc(m.id)}"><span class="row-main"><span class="row-name">비밀번호 다시 정하기</span></span><span class="row-end">${icon('chevron')}</span></button></li>` : ''}
       ${m.status === 'inactive' ? `<li><button class="row" data-act="reactivate" data-id="${esc(m.id)}"><span class="row-main"><span class="row-name">다시 들이기</span></span></button></li>` : ''}
       ${m.status === 'active' && !self ? `<li><button class="row" data-act="confirm-remove" data-id="${esc(m.id)}"><span class="row-main"><span class="row-name" style="color:var(--coral-ink)">모임에서 빼기</span></span></button></li>` : ''}
+      ${!m.user_id && !self ? `<li><button class="row" data-act="confirm-delete" data-id="${esc(m.id)}"><span class="row-main"><span class="row-name" style="color:var(--coral-ink)">잘못 넣은 회원 지우기</span></span></button></li>` : ''}
     </ul>
     <p class="form-error" role="alert" id="sheet-error"></p>`);
 }
 
-function sheetConfirm({ title, text, action, id, label }) {
-  openSheet(`<h2 class="sheet-title">${title}</h2>
-    <p class="sheet-sub">${text}</p>
-    <p class="form-error" role="alert" id="sheet-error"></p>
-    <div class="btn-row">
-      <button class="btn btn-danger btn-block" data-act="${action}" data-id="${esc(id)}">${label}</button>
-      <button class="btn btn-block" data-act="close-sheet">취소</button>
-    </div>`);
+function sheetAdd() {
+  openSheet(`<h2 class="sheet-title">회원 추가</h2>
+    <p class="sheet-sub">저장하면 승인 절차 없이 그 번호로 바로 들어올 수 있습니다.</p>
+    <form data-form="add">
+      <label class="field"><span class="field-label">이름</span>
+        <input class="input" name="name" maxlength="20" required></label>
+      ${pinField('이 번호가 그 사람이 들어올 때 쓰는 번호입니다.')}
+      <p class="form-error" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit">회원 추가</button>
+    </form>`);
 }
 
-function sheetReset(m) {
-  openSheet(`<h2 class="sheet-title">비밀번호 다시 정하기</h2>
-    <p class="sheet-sub">${esc(m.name)}님이 쓸 새 비밀번호를 정해 알려 주세요. 본인이 내 정보에서 다시 바꿀 수 있습니다.</p>
-    <form data-form="reset" data-id="${esc(m.id)}">
-      <label class="field"><span class="field-label">새 비밀번호</span>
-        <input class="input" name="password" maxlength="72" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-        <p class="hint">8자 이상</p></label>
+function sheetPin(m) {
+  openSheet(`<h2 class="sheet-title">${esc(m.name)}님의 들어오는 번호</h2>
+    <p class="sheet-sub">저장하면 예전 번호로는 들어올 수 없습니다. 이미 들어와 있는 기기는 그대로 쓸 수 있습니다.</p>
+    <form data-form="pin" data-id="${esc(m.id)}">
+      ${pinField('다른 회원과 같은 번호는 쓸 수 없습니다.')}
       <p class="form-error" role="alert"></p>
-      <button class="btn btn-primary btn-block" type="submit">비밀번호 저장</button>
+      <button class="btn btn-primary btn-block" type="submit">번호 저장</button>
     </form>`);
 }
 
@@ -413,48 +725,185 @@ function sheetTarget(m) {
     </form>`);
 }
 
-function sheetAdd() {
-  openSheet(`<h2 class="sheet-title">회원 추가</h2>
-    <p class="sheet-sub">이름만 먼저 더해 둡니다. 본인이 가입하면 이 이름과 연결해 승인하세요.</p>
-    <form data-form="add">
-      <label class="field"><span class="field-label">이름</span>
-        <input class="input" name="name" maxlength="20" required></label>
+// 본인이 이번 주 몸무게를 넣거나 고친다.
+function sheetEntry() {
+  const mine = weekRows().find((r) => r.member_id === state.me.id);
+  const limit = '10만보';
+  openSheet(`<h2 class="sheet-title">이번 주 몸무게</h2>
+    <p class="sheet-sub">${dateText(mine ? parseISO(mine.measured_on) : today())}. 저장하면 규칙대로 바로 판정됩니다.</p>
+    <form data-form="entry" data-id="${mine ? esc(mine.id) : ''}">
+      <label class="field"><span class="field-label">몸무게(kg)</span>
+        <input class="input input-big" name="kg" type="number" inputmode="decimal" step="0.01" min="30" max="250" value="${mine && mine.weight_kg != null ? esc(kgText(mine.weight_kg)) : ''}" required></label>
+      <label class="field"><span class="field-label">지난 한 주 걸음수(넣지 않아도 됨)</span>
+        <input class="input" name="steps" type="number" inputmode="numeric" step="1" min="0" max="1000000" value="${mine && mine.steps != null ? esc(mine.steps) : ''}">
+        <p class="hint">몸무게가 올랐어도 한 주 ${limit} 이상 걸었으면 면제됩니다.</p></label>
       <p class="form-error" role="alert"></p>
-      <button class="btn btn-primary btn-block" type="submit">회원 추가</button>
+      <button class="btn btn-primary btn-block" type="submit">기록 저장</button>
     </form>`);
 }
 
-function sheetPassword() {
-  openSheet(`<h2 class="sheet-title">비밀번호 바꾸기</h2>
-    <p class="sheet-sub">새 비밀번호는 8자 이상으로 정해 주세요.</p>
-    <form data-form="password">
-      <label class="field"><span class="field-label">현재 비밀번호</span>
-        <input class="input" type="password" name="current" maxlength="72" autocomplete="current-password" required></label>
-      <label class="field"><span class="field-label">새 비밀번호</span>
-        <input class="input" type="password" name="password" maxlength="72" autocomplete="new-password" required></label>
-      <label class="field"><span class="field-label">새 비밀번호 확인</span>
-        <input class="input" type="password" name="password2" maxlength="72" autocomplete="new-password" required></label>
+function recordForm(r, preset = {}) {
+  const memberId = r ? r.member_id : preset.member || '';
+  const memberField = r || preset.member
+    ? ''
+    : `<label class="field"><span class="field-label">회원</span>
+        <select class="input" name="member" required>${state.members.filter((m) => m.status === 'active').map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>`;
+  const options = [`<option value="">규칙대로 자동 판정</option>`]
+    .concat(RULINGS.map((k) => `<option value="${k}" ${r && r.ruling === k ? 'selected' : ''}>${VERDICT[k].label}</option>`)).join('');
+  return `<form data-form="record" data-id="${r ? esc(r.id) : ''}" data-member="${esc(memberId)}">
+      ${memberField}
+      <label class="field"><span class="field-label">측정한 날</span>
+        <input class="input" name="date" type="date" value="${esc(r ? r.measured_on : preset.date || iso(today()))}" required></label>
+      <div class="field-2">
+        <label class="field"><span class="field-label">몸무게(kg)</span>
+          <input class="input" name="kg" type="number" inputmode="decimal" step="0.01" min="30" max="250" value="${r && r.weight_kg != null ? esc(kgText(r.weight_kg)) : ''}"></label>
+        <label class="field"><span class="field-label">한 주 걸음수</span>
+          <input class="input" name="steps" type="number" inputmode="numeric" step="1" min="0" max="1000000" value="${r && r.steps != null ? esc(r.steps) : ''}"></label>
+      </div>
+      <label class="field"><span class="field-label">판정</span>
+        <select class="input" name="ruling">${options}</select>
+        <p class="hint">측정을 못 한 주는 몸무게를 비우고 벌금이나 면제를 골라 주세요.</p></label>
+      <label class="field"><span class="field-label">메모</span>
+        <input class="input" name="note" maxlength="200" value="${r && r.note ? esc(r.note) : ''}"></label>
+      <label class="check"><input type="checkbox" name="check" ${r && r.needs_check ? 'checked' : ''}><span>확인 필요로 표시(장부에는 아직 넣지 않음)</span></label>
       <p class="form-error" role="alert"></p>
-      <button class="btn btn-primary btn-block" type="submit">비밀번호 바꾸기</button>
+      <div class="btn-row">
+        <button class="btn btn-primary btn-block" type="submit">기록 저장</button>
+        ${r ? `<button class="btn btn-danger btn-block" type="button" data-act="ask-delete-record" data-id="${esc(r.id)}">이 기록 지우기</button>` : ''}
+      </div>
+    </form>`;
+}
+
+// 기록 한 칸: 누구나 내용을 보고, 총무는 고친다.
+function sheetCell(r) {
+  const m = byId(r.member_id) || { name: '' };
+  const mineNow = r.member_id === state.me.id && r.week_start === thisMonday();
+  const facts = [
+    ['판정', verdictReason(r)],
+    r.steps != null ? ['걸음수', `${Number(r.steps).toLocaleString('ko-KR')}보`] : null,
+    r.target_kg != null ? ['목표', `${kgText(r.target_kg)}kg 미만`] : null,
+    r.note ? ['메모', r.note] : null,
+    r.needs_check ? ['확인', '총무 확인을 기다리는 기록입니다. 장부에는 아직 넣지 않았습니다.'] : null,
+  ].filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+  openSheet(`<h2 class="sheet-title" tabindex="-1" autofocus>${esc(m.name)}</h2>
+    <p class="sheet-sub">${dateText(parseISO(r.measured_on))}, ${quarterText(r)}</p>
+    <div class="next-main cell-main">${r.weight_kg != null
+      ? `<span class="next-num">${esc(kgText(r.weight_kg))}</span><span class="next-unit">kg</span>`
+      : '<span class="next-unit">몸무게 없음</span>'}${verdictChip(r.verdict)}</div>
+    <dl class="defs cell-facts">${facts}</dl>
+    ${isAdmin()
+      ? `<div class="sheet-group sheet-edit"><h3 class="sheet-h3">고치기</h3>${recordForm(r)}</div>`
+      : mineNow ? '<button class="btn btn-block" data-act="open-entry">고치기</button>' : ''}`);
+}
+
+function sheetRecordNew(preset) {
+  const m = preset.member ? byId(preset.member) : null;
+  openSheet(`<h2 class="sheet-title">${m ? `${esc(m.name)}님 기록 넣기` : '기록 넣기'}</h2>
+    <p class="sheet-sub">분기는 측정한 날에 맞춰 정해집니다.</p>
+    ${recordForm(null, preset)}`);
+}
+
+function sheetQuarter(p) {
+  const x = ledgerModel().quarters.find((q) => keyOf(q) === keyOf(p));
+  const stats = state.summary.filter((s) => keyOf(s) === keyOf(p) && s.fines > 0);
+  const who = stats.map((s) => `${nameOf(s.member_id)} ${s.fines}회`).join(', ');
+  const entries = x.entries.map((e) => `<li><div class="row">
+      <span class="row-main">
+        <span class="row-name">${KIND[e.kind]}${e.member_id ? ` ${esc(nameOf(e.member_id))}` : ''}${e.needs_check ? '<span class="badge badge-wait">확인 필요</span>' : ''}</span>
+        <span class="row-meta">${e.memo ? esc(e.memo) : dayText(parseISO(e.entry_date))}</span>
+      </span>
+      <span class="amt ${e.delta_won < 0 ? 'minus' : ''}">${signedWon(e.delta_won)}</span>
+      ${isAdmin() ? `<button class="btn btn-sm" data-act="ask-delete-entry" data-id="${esc(e.id)}">지우기</button>` : ''}
+    </div></li>`).join('');
+  openSheet(`<h2 class="sheet-title" tabindex="-1" autofocus>${quarterText(p)} 장부</h2>
+    <p class="sheet-sub">분기 말 잔액 ${x.balance < 0 ? '-' : ''}${won(x.balance)}</p>
+    <ul class="rows">
+      <li><div class="row"><span class="row-main"><span class="row-name">벌금 ${x.fines}회</span>
+        <span class="row-meta">${who || '벌금 없음'}${x.unconfirmed ? `. 확인 필요 ${x.unconfirmed}회는 뺌` : ''}</span></span>
+        <span class="amt">${signedWon(x.fines * FINE_WON)}</span></div></li>
+      ${entries}
+    </ul>
+    <p class="form-error" role="alert" id="sheet-error"></p>
+    <div class="btn-row"><button class="btn btn-block" data-act="goto-log" data-year="${p.year}" data-quarter="${p.quarter}">이 분기 기록 보기</button></div>`);
+}
+
+function sheetLedgerAdd() {
+  const quarters = quarterList().reverse();
+  openSheet(`<h2 class="sheet-title">장부 내역 넣기</h2>
+    <p class="sheet-sub">벌금은 기록에서 자동으로 세므로 여기에 넣지 않습니다.</p>
+    <form data-form="ledger">
+      <label class="field"><span class="field-label">종류</span>
+        <select class="input" name="kind">
+          <option value="prize">시상금(잔액에서 빠짐)</option>
+          <option value="expense">지출(잔액에서 빠짐)</option>
+          <option value="plus">조정: 잔액에 더하기</option>
+          <option value="minus">조정: 잔액에서 빼기</option>
+        </select></label>
+      <label class="field"><span class="field-label">받는 사람(시상금일 때)</span>
+        <select class="input" name="member"><option value="">없음</option>${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>
+      <div class="field-2">
+        <label class="field"><span class="field-label">금액(원)</span>
+          <input class="input" name="amount" type="number" inputmode="numeric" step="1" min="1" required></label>
+        <label class="field"><span class="field-label">어느 분기</span>
+          <select class="input" name="period">${quarters.map((q) => `<option value="${keyOf(q)}" ${keyOf(q) === keyOf(state.now) ? 'selected' : ''}>${quarterText(q)}</option>`).join('')}</select></label>
+      </div>
+      <label class="field"><span class="field-label">날짜</span>
+        <input class="input" name="date" type="date" value="${iso(today())}" required></label>
+      <label class="field"><span class="field-label">메모</span>
+        <input class="input" name="memo" maxlength="200" placeholder="예: 3분기 감량 1위"></label>
+      <p class="form-error" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit">장부에 넣기</button>
+    </form>`);
+}
+
+function sheetRest() {
+  const next = addDays(mondayOf(today()), 7);
+  openSheet(`<h2 class="sheet-title">쉬는 주 넣기</h2>
+    <p class="sheet-sub">그 주의 아무 날이나 고르면 그 주 월요일로 들어갑니다.</p>
+    <form data-form="rest">
+      <label class="field"><span class="field-label">쉬는 주의 날짜</span>
+        <input class="input" name="date" type="date" value="${iso(next)}" required></label>
+      <label class="field"><span class="field-label">사유</span>
+        <input class="input" name="reason" maxlength="100" placeholder="예: 휴일, 합의로 쉼"></label>
+      <p class="form-error" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit">쉬는 주로 넣기</button>
     </form>`);
 }
 
 /* ---------- 자료 불러오기 ---------- */
+async function loadResults(p) {
+  if (!state.results[keyOf(p)]) state.results[keyOf(p)] = await state.api.listResults(p.year, p.quarter);
+}
+
 async function refresh() {
   try {
-    const signedIn = !!(await state.api.currentUserId());
-    state.me = signedIn ? await state.api.me() : null;
+    const api = state.api;
+    const signedIn = !!(await api.currentUserId());
+    state.me = signedIn ? await api.me() : null;
     if (signedIn && !state.me) {
-      // 계정은 남았는데 회원 줄이 없으면 가입이 거절된 것이다.
-      await state.api.signOut();
-      state.notice = '가입 신청이 받아들여지지 않았습니다. 총무에게 알려 주세요.';
+      await api.signOut();
+      state.notice = '회원 정보를 찾지 못했습니다. 총무에게 알려 주세요.';
     }
     const active = !!state.me && state.me.status === 'active';
-    state.members = active ? await state.api.listMembers() : [];
-    // 목표는 다음 측정일이 속한 분기 기준으로 보여 준다(분기가 바뀌기 직전에 새 목표를 받기 위해).
-    const next = nextMeasure();
-    state.period = { year: next.target.getFullYear(), quarter: next.quarter };
-    state.targets = active ? await state.api.listTargets(state.period.year, state.period.quarter) : {};
+    state.results = {};
+    if (active) {
+      state.now = quarterOf(today());
+      if (!state.view) state.view = { ...state.now };
+      [state.members, state.restWeeks, state.summary, state.ledger] = await Promise.all([
+        api.listMembers(), api.listRestWeeks(), api.listSummary(), api.listLedger(),
+      ]);
+      // 목표는 다음 측정일이 속한 분기 기준으로 보여 준다(분기가 바뀌기 직전에 새 목표를 받기 위해).
+      const next = nextMeasure();
+      state.period = { year: next.target.getFullYear(), quarter: next.quarter };
+      [state.targets] = await Promise.all([
+        api.listTargets(state.period.year, state.period.quarter),
+        loadResults(state.now),
+        loadResults(state.view),
+      ]);
+      state.failures = isAdmin() ? await api.loginFailures().catch(() => null) : null;
+    } else {
+      Object.assign(state, { members: [], restWeeks: [], summary: [], ledger: [], targets: {}, failures: null, view: null });
+    }
     state.loadError = false;
   } catch (e) {
     state.loadError = true;
@@ -469,30 +918,32 @@ async function done(text) {
 }
 
 /* ---------- 입력 처리 ---------- */
+const pinOf = (f) => {
+  if (!/^[0-9]{4}$/.test(f.pin || '')) throw fail('pin_format');
+  return f.pin;
+};
+
+function numberOrNull(text, { min, max, integer = false }, code) {
+  if (text == null || String(text).trim() === '') return null;
+  const n = Number(text);
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) throw fail(code);
+  return integer ? n : Math.round(n * 100) / 100;
+}
+
 const FORMS = {
-  async login(f) {
-    await state.api.signIn(f.username, f.password);
+  async login(f, form) {
+    try {
+      await state.api.signInWithPin(pinOf(f));
+    } catch (e) {
+      form.reset();
+      form.querySelectorAll('.pin-cells i').forEach((c) => c.classList.remove('on'));
+      form.querySelector('.pin-input').focus();
+      throw e;
+    }
     state.notice = '';
+    state.view = null;
     location.hash = '#home';
     await refresh();
-  },
-
-  async signup(f) {
-    const username = f.username.trim().toLowerCase();
-    if (f.name.trim().length < 1) throw fail('bad_name');
-    if (!/^[a-z0-9_]{3,20}$/.test(username)) throw fail('bad_username');
-    if (f.password.length < 8 || f.password.toLowerCase() === username) throw fail('bad_password');
-    if (f.password !== f.password2) throw fail('password_mismatch');
-    await state.api.signUp({ username, password: f.password, name: f.name.trim() });
-    await state.api.signIn(username, f.password);
-    state.notice = '';
-    state.authMode = 'in';
-    await refresh();
-  },
-
-  async approve(f, form) {
-    await state.api.approve(form.dataset.id, f.link || null);
-    await done('가입을 승인했습니다');
   },
 
   async rename(f, form) {
@@ -502,67 +953,159 @@ const FORMS = {
     await done('이름을 저장했습니다');
   },
 
-  async reset(f, form) {
-    if (f.password.length < 8) throw fail('bad_password');
-    const m = byId(form.dataset.id);
-    await state.api.resetPassword(form.dataset.id, f.password);
-    await done(`비밀번호를 저장했습니다. ${m ? m.name + '님에게 ' : ''}알려 주세요`);
-  },
-
   async add(f) {
     const name = f.name.trim();
     if (name.length < 1) throw fail('bad_name');
-    await state.api.addMember(name);
-    await done('회원을 추가했습니다');
+    await state.api.addMember(name, pinOf(f));
+    await done(`${name}님을 추가했습니다. 바로 들어올 수 있습니다`);
+  },
+
+  async pin(f, form) {
+    await renamed(state.api.setPin(form.dataset.id, pinOf(f)), { bad_pin: 'pin_format' });
+    await done('번호를 저장했습니다');
   },
 
   async target(f, form) {
     const kg = Number(f.kg);
     if (!Number.isFinite(kg) || kg < 30 || kg > 200) throw fail('bad_target');
     const { year, quarter } = state.period;
-    await state.api.setTarget(form.dataset.id, year, quarter, Math.round(kg * 100) / 100, isAdmin());
+    await renamed(state.api.setTarget(form.dataset.id, year, quarter, Math.round(kg * 100) / 100, isAdmin()), { duplicate: 'target_exists' });
     await done('목표를 저장했습니다');
   },
 
-  async password(f) {
-    if (f.password.length < 8) throw fail('bad_password');
-    if (f.password !== f.password2) throw fail('password_mismatch');
-    await state.api.changeMyPassword(state.me.username, f.current, f.password);
-    await done('비밀번호를 바꿨습니다');
+  async entry(f, form) {
+    const kg = numberOrNull(f.kg, { min: 30, max: 250 }, 'bad_weight');
+    if (kg == null) throw fail('bad_weight');
+    const steps = numberOrNull(f.steps, { min: 0, max: 1000000, integer: true }, 'bad_steps');
+    const row = form.dataset.id
+      ? { id: form.dataset.id, weight_kg: kg, steps }
+      : { member_id: state.me.id, measured_on: iso(today()), weight_kg: kg, steps };
+    await renamed(state.api.saveMeasurement(row), { duplicate: 'dup_week' });
+    closeSheet();
+    await refresh();
+    const mine = weekRows().find((r) => r.member_id === state.me.id);
+    toast(mine ? `기록했습니다. 이번 주 판정: ${VERDICT[mine.verdict].label}` : '기록했습니다');
+  },
+
+  async record(f, form) {
+    if (!f.date) throw fail('bad_date');
+    const row = {
+      measured_on: f.date,
+      weight_kg: numberOrNull(f.kg, { min: 30, max: 250 }, 'bad_weight'),
+      steps: numberOrNull(f.steps, { min: 0, max: 1000000, integer: true }, 'bad_steps'),
+      ruling: f.ruling || null,
+      note: f.note.trim() || null,
+      needs_check: f.check === 'on',
+    };
+    if (form.dataset.id) row.id = form.dataset.id;
+    else row.member_id = form.dataset.member || f.member;
+    await renamed(state.api.saveMeasurement(row), { duplicate: 'dup_week' });
+    await done('기록을 저장했습니다');
+  },
+
+  async ledger(f) {
+    const amount = numberOrNull(f.amount, { min: 1, max: 100000000, integer: true }, 'bad_amount');
+    if (amount == null) throw fail('bad_amount');
+    if (!f.date) throw fail('bad_date');
+    const [year, quarter] = f.period.split('-').map(Number);
+    const adjust = f.kind === 'plus' || f.kind === 'minus';
+    await state.api.addLedgerEntry({
+      entry_date: f.date, year, quarter,
+      kind: adjust ? 'adjust' : f.kind,
+      member_id: f.member || null,
+      delta_won: f.kind === 'plus' ? amount : -amount,
+      memo: f.memo.trim() || null,
+    });
+    await done('장부에 넣었습니다');
+  },
+
+  async rest(f) {
+    if (!f.date) throw fail('bad_date');
+    const monday = mondayOf(parseISO(f.date));
+    await renamed(state.api.addRestWeek(iso(monday), f.reason.trim()), { duplicate: 'dup_rest' });
+    await done(`${dayText(monday)} 주를 쉬는 주로 넣었습니다`);
   },
 };
 
 const ACTIONS = {
-  'auth-mode': (el) => { state.authMode = el.dataset.mode; state.notice = ''; render(); },
   'recheck': () => refresh(),
-  'logout': async () => { closeSheet(); await state.api.signOut(); state.me = null; state.members = []; render(); },
+  'logout': async () => { closeSheet(); await state.api.signOut(); state.me = null; state.members = []; state.view = null; render(); },
   'close-sheet': () => closeSheet(),
-  'open-approve': (el) => sheetApprove(byId(el.dataset.id)),
   'open-member': (el) => sheetMember(byId(el.dataset.id)),
-  'open-reset': (el) => sheetReset(byId(el.dataset.id)),
   'open-add': () => sheetAdd(),
+  'open-pin': (el) => sheetPin(byId(el.dataset.id)),
   'open-target': (el) => sheetTarget(byId(el.dataset.id)),
-  'open-password': () => sheetPassword(),
+  'open-entry': () => sheetEntry(),
+  'open-cell': (el) => { const r = findResult(el.dataset.id); if (r) sheetCell(r); },
+  'open-record-new': (el) => sheetRecordNew({ member: el.dataset.member || '', date: el.dataset.date || '' }),
+  'open-ledger-add': () => sheetLedgerAdd(),
+  'open-rest': () => sheetRest(),
+  'open-quarter': (el) => sheetQuarter({ year: Number(el.dataset.year), quarter: Number(el.dataset.quarter) }),
 
-  'confirm-reject': (el) => {
-    const m = byId(el.dataset.id);
-    sheetConfirm({
-      title: `${esc(m.name)}님의 가입을 거절할까요?`,
-      text: '신청과 계정이 지워집니다. 같은 아이디로 다시 신청할 수 있습니다.',
-      action: 'reject', id: m.id, label: '거절',
-    });
+  'quarter-move': async (el) => {
+    const list = quarterList();
+    const i = list.findIndex((p) => keyOf(p) === keyOf(state.view)) + Number(el.dataset.step);
+    if (i < 0 || i >= list.length) return;
+    await loadResults(list[i]);
+    state.view = list[i];
+    render();
   },
-  'reject': async (el) => { await state.api.reject(el.dataset.id); await done('가입을 거절했습니다'); },
+  'goto-log': async (el) => {
+    const p = { year: Number(el.dataset.year), quarter: Number(el.dataset.quarter) };
+    await loadResults(p);
+    state.view = p;
+    closeSheet();
+    if (location.hash === '#log') render();
+    else location.hash = '#log';
+  },
+
+  'ask-confirm-quarter': () => sheetConfirm({
+    title: `${quarterText(state.view)} 기록을 확인 처리할까요?`,
+    text: '판정이 정해진 기록의 확인 필요 표시를 한꺼번에 풉니다. 풀린 벌금은 장부 잔액에 더해집니다. 판정 대기인 기록은 그대로 남습니다.',
+    action: 'confirm-quarter', label: '모두 확인 처리', danger: false,
+  }),
+  'confirm-quarter': async () => {
+    const count = await state.api.confirmQuarter(state.view.year, state.view.quarter);
+    await done(`${count}건을 확인 처리했습니다`);
+  },
+
+  'ask-delete-record': (el) => sheetConfirm({
+    title: '이 기록을 지울까요?', text: '지우면 되돌릴 수 없습니다.',
+    action: 'delete-record', data: { id: el.dataset.id }, label: '지우기',
+  }),
+  'delete-record': async (el) => { await state.api.deleteMeasurement(el.dataset.id); await done('기록을 지웠습니다'); },
+
+  'ask-delete-entry': (el) => sheetConfirm({
+    title: '이 장부 내역을 지울까요?', text: '지우면 잔액이 다시 계산됩니다. 되돌릴 수 없습니다.',
+    action: 'delete-entry', data: { id: el.dataset.id }, label: '지우기',
+  }),
+  'delete-entry': async (el) => { await state.api.deleteLedgerEntry(el.dataset.id); await done('장부 내역을 지웠습니다'); },
+
+  'ask-remove-rest': (el) => sheetConfirm({
+    title: `${dayText(parseISO(el.dataset.week))} 주를 쉬는 주에서 뺄까요?`, text: '빼면 그 주는 다시 측정하는 주가 됩니다.',
+    action: 'remove-rest', data: { week: el.dataset.week }, label: '쉬는 주에서 빼기',
+  }),
+  'remove-rest': async (el) => { await state.api.removeRestWeek(el.dataset.week); await done('쉬는 주에서 뺐습니다'); },
 
   'confirm-remove': (el) => {
     const m = byId(el.dataset.id);
-    sheetConfirm(m.user_id
-      ? { title: `${esc(m.name)}님을 모임에서 뺄까요?`, text: '기록은 그대로 남고, 이 사람은 더 이상 들어올 수 없습니다. 나중에 다시 들일 수 있습니다.', action: 'remove', id: m.id, label: '모임에서 빼기' }
-      : { title: `${esc(m.name)}님을 지울까요?`, text: '아직 가입하지 않은 회원이라 목록에서 바로 지워집니다.', action: 'delete', id: m.id, label: '지우기' });
+    sheetConfirm({
+      title: `${esc(m.name)}님을 모임에서 뺄까요?`,
+      text: '기록은 그대로 남고, 이 사람은 더 이상 들어올 수 없습니다. 나중에 다시 들일 수 있습니다.',
+      action: 'remove', data: { id: m.id }, label: '모임에서 빼기',
+    });
   },
   'remove': async (el) => {
     await state.api.updateMember(el.dataset.id, { status: 'inactive', left_at: new Date().toISOString() });
     await done('모임에서 뺐습니다');
+  },
+  'confirm-delete': (el) => {
+    const m = byId(el.dataset.id);
+    sheetConfirm({
+      title: `${esc(m.name)}님을 지울까요?`,
+      text: '한 번도 들어온 적이 없고 기록도 없는 회원만 지울 수 있습니다.',
+      action: 'delete', data: { id: m.id }, label: '지우기',
+    });
   },
   'delete': async (el) => { await state.api.deleteMember(el.dataset.id); await done('회원을 지웠습니다'); },
   'reactivate': async (el) => {
@@ -615,6 +1158,18 @@ document.addEventListener('submit', async (ev) => {
   }
 });
 
+// 번호 칸: 숫자만 받고, 들어오는 화면에서는 4자리가 차면 바로 보낸다.
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  if (!el.matches || !el.matches('[data-digits]')) return;
+  const digits = el.value.replace(/\D/g, '').slice(0, 4);
+  if (el.value !== digits) el.value = digits;
+  const pin = el.closest('.pin');
+  if (!pin) return;
+  pin.querySelectorAll('.pin-cells i').forEach((c, i) => c.classList.toggle('on', i < digits.length));
+  if (digits.length === 4) el.form.requestSubmit();
+});
+
 function syncRoute() {
   state.route = (location.hash || '#home').slice(1);
 }
@@ -627,11 +1182,10 @@ async function boot() {
     const { createDemoApi } = await import('./demo.js');
     state.api = createDemoApi(params.get('demo'));
   } else {
-    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-    state.api = createApi(sb, EMAIL_DOMAIN);
+    state.api = createApi(window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY));
   }
   state.api.onAuthChange((event) => {
-    if (event === 'SIGNED_OUT' && state.me) { state.me = null; state.members = []; render(); }
+    if (event === 'SIGNED_OUT' && state.me) { state.me = null; state.members = []; state.view = null; render(); }
   });
   window.addEventListener('hashchange', () => { syncRoute(); closeSheet(); render(); window.scrollTo(0, 0); });
   syncRoute();
