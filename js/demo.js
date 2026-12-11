@@ -73,6 +73,25 @@ export function createDemoApi(mode) {
     { id: nid(), entry_date: iso(addDays(monday, -7 * 12)), ...prev, kind: 'expense', member_id: null, delta_won: -38000, memo: '분기 모임 간식', needs_check: true },
   ];
 
+  // 올려 둔 사진. 가짜 화면에서는 숫자만 그린 그림을 사진 대신 쓴다.
+  // 주소 끝에 &read=unsure 처럼 붙이면 그 읽기 결과를 볼 수 있다(ok, unsure, unreadable, wrong_kind, no_reader, error).
+  const picture = (text) => `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240"><rect width="240" height="240" fill="#d9dde3"/><rect x="50" y="88" width="140" height="64" rx="12" fill="#17181a"/><text x="120" y="132" text-anchor="middle" font-family="monospace" font-size="34" font-weight="700" fill="#fff">${text}</text></svg>`)}`;
+  const proofKey = (memberId, week, kind) => `${memberId}|${week}|${kind}`;
+  const proofs = new Map();
+  const seedProof = (m, weeksAgo, kind, value, o = {}) => {
+    const week = iso(addDays(monday, -7 * weeksAgo));
+    proofs.set(proofKey(m.id, week, kind), {
+      kind, path: `${m.id}/${week}-${kind}.jpg`, read_status: 'ok', read_value: value, read_detail: { confidence: 'high', note: '' },
+      uploaded_at: stamp, url: picture(kind === 'weight' ? value : value.toLocaleString('ko-KR')), ...o,
+    });
+  };
+  seedProof(hana, 0, 'weight', 62.1);
+  seedProof(sena, 0, 'weight', 78.4);                              // 기록(78.9)과 다르게 읽힌 사진
+  seedProof(sena, 2, 'weight', measurements.find((r) => r.member_id === sena.id && r.week_start === iso(addDays(monday, -14))).weight_kg);
+  seedProof(sena, 2, 'steps', 104000);
+  const forced = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('read');
+
   let failures = 3;
   let uid = { out: null, member: 'u1', left: 'u7' }[mode];
   if (uid === undefined) uid = 'u4';
@@ -253,6 +272,32 @@ export function createDemoApi(mode) {
     async deleteLedgerEntry(id) {
       needAdmin();
       ledger = ledger.filter((e) => e.id !== id);
+    },
+
+    async submitProof({ memberId, weekStart, kind, blob }) {
+      const me = needActive();
+      if (me.role !== 'admin' && (memberId !== me.id || weekStart !== iso(monday))) throw new ApiError('not_allowed');
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const status = forced || 'ok';
+      const value = ['ok', 'unsure'].includes(status) ? (kind === 'weight' ? 71.3 : 104230) : null;
+      const detail = {
+        ok: { confidence: 'high', note: '' },
+        unsure: kind === 'steps' ? { confidence: 'high', note: '', reason: 'range', range: '11.02~11.08' } : { confidence: 'medium', note: '마지막 자리가 흐립니다.' },
+        wrong_kind: { reason: kind === 'steps' ? 'not_week' : 'not_scale' },
+      }[status] || {};
+      proofs.set(proofKey(memberId, weekStart, kind), {
+        kind, path: `${memberId}/${weekStart}-${kind}.jpg`, read_status: status, read_value: value, read_detail: detail,
+        uploaded_at: new Date().toISOString(), url: URL.createObjectURL(blob),
+      });
+      return { status, value, detail };
+    },
+    async removeProof(memberId, weekStart, kind) {
+      needActive();
+      proofs.delete(proofKey(memberId, weekStart, kind));
+    },
+    async listProofs(memberId, weekStart) {
+      needActive();
+      return ['weight', 'steps'].map((kind) => proofs.get(proofKey(memberId, weekStart, kind))).filter(Boolean).map((p) => ({ ...p }));
     },
   };
 }

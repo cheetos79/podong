@@ -45,6 +45,11 @@ const MESSAGES = {
   dup_week: '그 주에는 이미 기록이 있습니다. 있는 기록을 눌러 고쳐 주세요.',
   dup_rest: '이미 쉬는 주로 들어 있습니다.',
   duplicate: '이미 들어 있습니다.',
+  bad_image: '이 사진은 열 수 없습니다. JPG나 PNG 사진으로 다시 올려 주세요.',
+  too_big: '사진이 너무 큽니다. 다른 사진으로 올려 주세요.',
+  photo_busy: '사진을 읽는 중입니다. 잠시만 기다려 주세요.',
+  need_photo: '체중계 사진을 먼저 올려 주세요.',
+  not_signed_in: '로그인이 풀렸습니다. 다시 들어와 주세요.',
   network: '연결에 문제가 있습니다. 잠시 뒤 다시 해 주세요.',
 };
 const messageOf = (e) => MESSAGES[e && e.code] || MESSAGES.network;
@@ -77,6 +82,7 @@ const ICON = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   back: '<path d="m15 6-6 6 6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  camera: '<path d="M4 9a2 2 0 0 1 2-2h1.7l1.3-2h6l1.3 2H18a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.3"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
 
@@ -212,6 +218,192 @@ function ledgerModel() {
   }
   const total = (field) => quarters.reduce((sum, x) => sum + x[field], 0);
   return { quarters, balance, fines: total('fines'), unconfirmed: total('unconfirmed'), pending: total('pending') };
+}
+
+/* ---------- 사진(체중계, 걸음수 화면) ---------- */
+// 이 날부터는 본인이 넣는 기록에 체중계 사진이 있어야 한다. 그 전에는 사진 없이도 저장된다.
+const PHOTO_REQUIRED_FROM = '2027-01-01';
+const SHOTS = {
+  weight: { title: '체중계 사진', guide: '숫자가 크게 보이게 찍어 주세요', field: 'kg' },
+  steps: { title: '걸음수 화면', guide: '삼성 헬스 걸음 수의 7일 화면', field: 'steps' },
+};
+const NO_SHOT = '올린 사진이 없습니다';
+const readText = (kind, v) => (kind === 'weight' ? `${kgText(v)}kg` : `${Number(v).toLocaleString('ko-KR')}보`);
+
+// 방금 올린 사진에 대해 알려 줄 말.
+function freshNote(kind, p) {
+  const d = p.read_detail || {};
+  const read = p.read_value != null ? `읽은 값 ${readText(kind, p.read_value)}.` : '';
+  switch (p.read_status) {
+    case 'ok':
+      return { tone: 'ok', text: `${read} 맞는지 확인해 주세요.` };
+    case 'unsure':
+      if (d.reason === 'range') return { tone: 'warn', text: `${read} 화면의 기간(${d.range})이 이번 측정과 맞지 않아 보입니다.` };
+      if (d.reason === 'average') return { tone: 'warn', text: `${read} 하루 평균과 맞지 않으니 꼭 확인해 주세요.` };
+      return { tone: 'warn', text: `${read} 숫자가 또렷하지 않으니 꼭 확인해 주세요.` };
+    case 'unreadable':
+      return { tone: 'warn', text: '숫자를 읽지 못했습니다. 직접 적어 주세요.' };
+    case 'wrong_kind':
+      if (kind === 'weight') return { tone: 'warn', text: '체중계 사진이 아닌 것 같습니다. 다시 올리거나 직접 적어 주세요.' };
+      return { tone: 'warn', text: d.reason === 'not_week'
+        ? '7일 화면이 아닙니다. 걸음 수에서 7일을 골라 다시 올려 주세요.'
+        : '걸음 수 화면이 아닌 것 같습니다. 다시 올리거나 직접 적어 주세요.' };
+    case 'no_reader':
+      return { tone: '', text: '사진을 올렸습니다. 숫자는 직접 적어 주세요.' };
+    default:
+      return { tone: 'warn', text: d.reason === 'limit'
+        ? '오늘은 자동 읽기를 많이 써서 쉬는 중입니다. 숫자는 직접 적어 주세요.'
+        : '사진은 올렸지만 숫자를 읽지 못했습니다. 직접 적어 주세요.' };
+  }
+}
+
+// 전에 올려 둔 사진에 대해 알려 줄 말. saved 는 기록에 들어 있는 값(고치는 창에서는 칸에 적힌 값).
+function storedNote(kind, p, saved, savedLabel) {
+  if (p.read_value == null) return { tone: '', text: '올린 사진이 있습니다. 숫자는 자동으로 읽지 못했습니다.' };
+  const read = `사진에서 읽은 값 ${readText(kind, p.read_value)}${p.read_status === 'unsure' ? '(확실하지 않음)' : ''}`;
+  return saved != null && Number(saved) !== Number(p.read_value)
+    ? { tone: 'warn', text: `${read}, ${savedLabel} ${readText(kind, saved)}. 서로 다릅니다.` }
+    : { tone: '', text: read };
+}
+
+const shotsOpen = ({ member, week, kg = null, steps = null, editable }) => `<div class="shots" data-member="${esc(member)}" data-week="${esc(week)}" data-kg="${kg ?? ''}" data-steps="${steps ?? ''}"${editable ? ' data-editable' : ''}>`;
+
+function shotRow(kind, editable) {
+  const s = SHOTS[kind];
+  return `<div class="shot" data-shot="${kind}">
+    <a class="shot-thumb" target="_blank" rel="noopener">${icon('camera')}</a>
+    <div class="shot-main"><b class="shot-title">${s.title}</b><p class="shot-note">${editable ? s.guide : NO_SHOT}</p></div>
+    ${editable ? `<label class="shot-pick"><span>올리기</span><input type="file" accept="image/*" data-shot-file aria-label="${s.title} 올리기"></label>` : ''}
+  </div>`;
+}
+
+function noteShot(el, text, tone = '') {
+  el.querySelector('.shot-note').textContent = text;
+  el.dataset.tone = tone;
+}
+
+function paintShot(el, { url = null, text, tone = '', busy = false, has = false }) {
+  const thumb = el.querySelector('.shot-thumb');
+  const old = thumb.dataset.blob;
+  if (old && old !== url) {
+    URL.revokeObjectURL(old);
+    delete thumb.dataset.blob;
+  }
+  if (url) {
+    thumb.innerHTML = `<img src="${esc(url)}" alt="${SHOTS[el.dataset.shot].title} 크게 보기">`;
+    thumb.setAttribute('href', url);
+    if (url.startsWith('blob:')) thumb.dataset.blob = url;
+  } else {
+    thumb.innerHTML = icon('camera');
+    thumb.removeAttribute('href');
+  }
+  noteShot(el, text, tone);
+  el.dataset.has = has ? '1' : '';
+  el.classList.toggle('busy', busy);
+  const pick = el.querySelector('.shot-pick');
+  if (pick) {
+    pick.querySelector('span').textContent = has || busy ? '다시 올리기' : '올리기';
+    pick.querySelector('input').disabled = busy;
+  }
+}
+
+// 열려 있는 창의 사진 칸에 서버에 있는 사진을 채운다.
+let shotsReady = Promise.resolve();
+function hydrateShots() {
+  const box = $sheet.querySelector('.shots');
+  if (!box) return;
+  const { member, week } = box.dataset;
+  const idle = 'editable' in box.dataset ? null : NO_SHOT;
+  const stamp = `${member}|${week}`;
+  box.dataset.stamp = stamp;
+  for (const el of box.querySelectorAll('.shot:not(.busy)')) paintShot(el, { text: idle || SHOTS[el.dataset.shot].guide });
+  if (!member || !week) return;
+  shotsReady = state.api.listProofs(member, week).then((proofs) => {
+    if (!box.isConnected || box.dataset.stamp !== stamp) return;
+    for (const p of proofs) {
+      const el = box.querySelector(`.shot[data-shot="${p.kind}"]:not(.busy)`);
+      if (!el) continue;
+      const form = box.closest('form');
+      const saved = form ? form.elements[SHOTS[p.kind].field].value : box.dataset[SHOTS[p.kind].field];
+      paintShot(el, { url: p.url, has: true, ...storedNote(p.kind, p, saved === '' ? null : Number(saved), form ? '적힌 값' : '기록된 값') });
+    }
+  }).catch(() => {});
+}
+
+// 총무가 기록의 날짜나 회원을 바꾸면 그 주, 그 사람의 사진으로 다시 맞춘다.
+function syncShots(form) {
+  const box = form.querySelector('.shots');
+  if (!box) return;
+  const date = form.elements.date.value;
+  const week = date ? iso(mondayOf(parseISO(date))) : '';
+  const member = form.elements.member ? form.elements.member.value : box.dataset.member;
+  Object.assign(box.dataset, { week, member });
+  hydrateShots();
+}
+
+// 올리기 전에 사진을 줄인다. 다시 그리면서 찍은 곳 같은 사진 속 부가 정보도 빠진다.
+async function shrinkImage(file) {
+  const MAX_SIDE = 2400;
+  let source;
+  try {
+    source = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch (_) {
+    source = await new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(fail('bad_image')); };
+      img.src = url;
+    });
+  }
+  const width = source.naturalWidth || source.width;
+  const height = source.naturalHeight || source.height;
+  const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  if (source.close) source.close();
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+  if (!blob) throw fail('bad_image');
+  return blob;
+}
+
+// 사진을 고르면 서버에 올리고, 읽은 숫자를 그 창의 칸에 채운다. 저장은 사람이 확인한 뒤에 한다.
+async function pickShot(input) {
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  const el = input.closest('.shot');
+  const box = el.closest('.shots');
+  const form = el.closest('form');
+  const kind = el.dataset.shot;
+  const { member, week } = box.dataset;
+  if (!member || !week) return noteShot(el, '측정한 날을 먼저 골라 주세요.', 'warn');
+  let blob;
+  try {
+    blob = await shrinkImage(file);
+  } catch (e) {
+    return noteShot(el, MESSAGES.bad_image, 'warn');
+  }
+  const url = URL.createObjectURL(blob);
+  paintShot(el, { url, text: '사진을 읽는 중입니다', busy: true });
+  try {
+    const res = await state.api.submitProof({ memberId: member, weekStart: week, kind, blob });
+    if (!el.isConnected) return;
+    paintShot(el, { url, has: true, ...freshNote(kind, { read_status: res.status, read_value: res.value, read_detail: res.detail }) });
+    const field = form && form.elements[SHOTS[kind].field];
+    if (field && res.value != null) field.value = kind === 'weight' ? kgText(res.value) : String(res.value);
+  } catch (e) {
+    if (!el.isConnected) return;
+    el.classList.remove('busy');
+    hydrateShots(); // 서버에 남아 있는 상태로 되돌린 뒤 왜 안 됐는지 알린다
+    await shotsReady;
+    noteShot(el, messageOf(e), 'warn');
+  }
 }
 
 /* ---------- 화면: 들어오기 전 ---------- */
@@ -643,6 +835,7 @@ function openSheet(html) {
   $sheet.innerHTML = `<div class="sheet-body"><div class="sheet-grip"></div>${html}</div>`;
   if (!$sheet.open) $sheet.showModal();
   $sheet.scrollTop = 0;
+  hydrateShots();
 }
 function closeSheet() {
   if ($sheet.open) $sheet.close();
@@ -730,13 +923,17 @@ function sheetEntry() {
   const mine = weekRows().find((r) => r.member_id === state.me.id);
   const limit = '10만보';
   openSheet(`<h2 class="sheet-title">이번 주 몸무게</h2>
-    <p class="sheet-sub">${dateText(mine ? parseISO(mine.measured_on) : today())}. 저장하면 규칙대로 바로 판정됩니다.</p>
+    <p class="sheet-sub">${dateText(mine ? parseISO(mine.measured_on) : today())}. 사진을 올리면 숫자를 읽어 칸에 채웁니다. 저장하면 규칙대로 바로 판정됩니다.</p>
     <form data-form="entry" data-id="${mine ? esc(mine.id) : ''}">
-      <label class="field"><span class="field-label">몸무게(kg)</span>
-        <input class="input input-big" name="kg" type="number" inputmode="decimal" step="0.01" min="30" max="250" value="${mine && mine.weight_kg != null ? esc(kgText(mine.weight_kg)) : ''}" required></label>
-      <label class="field"><span class="field-label">지난 한 주 걸음수(넣지 않아도 됨)</span>
-        <input class="input" name="steps" type="number" inputmode="numeric" step="1" min="0" max="1000000" value="${mine && mine.steps != null ? esc(mine.steps) : ''}">
-        <p class="hint">몸무게가 올랐어도 한 주 ${limit} 이상 걸었으면 면제됩니다.</p></label>
+      ${shotsOpen({ member: state.me.id, week: thisMonday(), kg: mine ? mine.weight_kg : null, steps: mine ? mine.steps : null, editable: true })}
+        ${shotRow('weight', true)}
+        <label class="field"><span class="field-label">몸무게(kg)</span>
+          <input class="input input-big" name="kg" type="number" inputmode="decimal" step="0.01" min="30" max="250" value="${mine && mine.weight_kg != null ? esc(kgText(mine.weight_kg)) : ''}" required></label>
+        ${shotRow('steps', true)}
+        <label class="field"><span class="field-label">지난 한 주 걸음수(넣지 않아도 됨)</span>
+          <input class="input" name="steps" type="number" inputmode="numeric" step="1" min="0" max="1000000" value="${mine && mine.steps != null ? esc(mine.steps) : ''}">
+          <p class="hint">몸무게가 올랐어도 한 주 ${limit} 이상 걸었으면 면제됩니다.</p></label>
+      </div>
       <p class="form-error" role="alert"></p>
       <button class="btn btn-primary btn-block" type="submit">기록 저장</button>
     </form>`);
@@ -750,15 +947,21 @@ function recordForm(r, preset = {}) {
         <select class="input" name="member" required>${state.members.filter((m) => m.status === 'active').map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>`;
   const options = [`<option value="">규칙대로 자동 판정</option>`]
     .concat(RULINGS.map((k) => `<option value="${k}" ${r && r.ruling === k ? 'selected' : ''}>${VERDICT[k].label}</option>`)).join('');
+  const date = r ? r.measured_on : preset.date || iso(today());
+  const firstActive = state.members.find((m) => m.status === 'active');
   return `<form data-form="record" data-id="${r ? esc(r.id) : ''}" data-member="${esc(memberId)}">
       ${memberField}
       <label class="field"><span class="field-label">측정한 날</span>
-        <input class="input" name="date" type="date" value="${esc(r ? r.measured_on : preset.date || iso(today()))}" required></label>
-      <div class="field-2">
-        <label class="field"><span class="field-label">몸무게(kg)</span>
-          <input class="input" name="kg" type="number" inputmode="decimal" step="0.01" min="30" max="250" value="${r && r.weight_kg != null ? esc(kgText(r.weight_kg)) : ''}"></label>
-        <label class="field"><span class="field-label">한 주 걸음수</span>
-          <input class="input" name="steps" type="number" inputmode="numeric" step="1" min="0" max="1000000" value="${r && r.steps != null ? esc(r.steps) : ''}"></label>
+        <input class="input" name="date" type="date" value="${esc(date)}" required></label>
+      ${shotsOpen({ member: memberId || (firstActive ? firstActive.id : ''), week: iso(mondayOf(parseISO(date))), kg: r ? r.weight_kg : null, steps: r ? r.steps : null, editable: true })}
+        ${shotRow('weight', true)}
+        ${shotRow('steps', true)}
+        <div class="field-2">
+          <label class="field"><span class="field-label">몸무게(kg)</span>
+            <input class="input" name="kg" type="number" inputmode="decimal" step="0.01" min="30" max="250" value="${r && r.weight_kg != null ? esc(kgText(r.weight_kg)) : ''}"></label>
+          <label class="field"><span class="field-label">한 주 걸음수</span>
+            <input class="input" name="steps" type="number" inputmode="numeric" step="1" min="0" max="1000000" value="${r && r.steps != null ? esc(r.steps) : ''}"></label>
+        </div>
       </div>
       <label class="field"><span class="field-label">판정</span>
         <select class="input" name="ruling">${options}</select>
@@ -791,6 +994,8 @@ function sheetCell(r) {
       ? `<span class="next-num">${esc(kgText(r.weight_kg))}</span><span class="next-unit">kg</span>`
       : '<span class="next-unit">몸무게 없음</span>'}${verdictChip(r.verdict)}</div>
     <dl class="defs cell-facts">${facts}</dl>
+    ${isAdmin() ? '' : `${shotsOpen({ member: r.member_id, week: r.week_start, kg: r.weight_kg, steps: r.steps, editable: false })}
+      ${shotRow('weight', false)}${shotRow('steps', false)}</div>`}
     ${isAdmin()
       ? `<div class="sheet-group sheet-edit"><h3 class="sheet-h3">고치기</h3>${recordForm(r)}</div>`
       : mineNow ? '<button class="btn btn-block" data-act="open-entry">고치기</button>' : ''}`);
@@ -974,9 +1179,12 @@ const FORMS = {
   },
 
   async entry(f, form) {
+    if (form.querySelector('.shot.busy')) throw fail('photo_busy');
     const kg = numberOrNull(f.kg, { min: 30, max: 250 }, 'bad_weight');
     if (kg == null) throw fail('bad_weight');
     const steps = numberOrNull(f.steps, { min: 0, max: 1000000, integer: true }, 'bad_steps');
+    await shotsReady;
+    if (iso(today()) >= PHOTO_REQUIRED_FROM && !form.querySelector('.shot[data-shot="weight"]').dataset.has) throw fail('need_photo');
     const row = form.dataset.id
       ? { id: form.dataset.id, weight_kg: kg, steps }
       : { member_id: state.me.id, measured_on: iso(today()), weight_kg: kg, steps };
@@ -988,6 +1196,7 @@ const FORMS = {
   },
 
   async record(f, form) {
+    if (form.querySelector('.shot.busy')) throw fail('photo_busy');
     if (!f.date) throw fail('bad_date');
     const row = {
       measured_on: f.date,
@@ -1168,6 +1377,14 @@ document.addEventListener('input', (ev) => {
   if (!pin) return;
   pin.querySelectorAll('.pin-cells i').forEach((c, i) => c.classList.toggle('on', i < digits.length));
   if (digits.length === 4) el.form.requestSubmit();
+});
+
+// 사진을 골랐을 때, 그리고 총무가 기록의 날짜나 회원을 바꿨을 때.
+document.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (!el.matches) return;
+  if (el.matches('[data-shot-file]')) pickShot(el);
+  else if (el.matches('form[data-form="record"] [name="date"], form[data-form="record"] [name="member"]')) syncShots(el.form);
 });
 
 function syncRoute() {

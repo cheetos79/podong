@@ -200,5 +200,38 @@ export function createApi(sb) {
     async deleteLedgerEntry(id) {
       mustTouch(await sb.from('ledger_entries').delete().eq('id', id).select('id'));
     },
+
+    /* ---------- 사진(체중계, 걸음수 화면) ---------- */
+    // 사진을 올리면 서버가 보관하고 숫자를 읽어 준다. kind 는 'weight' 또는 'steps'.
+    // 돌려주는 값: { status, value, detail }. status 가 ok·unsure 이면 value 에 읽은 숫자가 있다.
+    // 본인은 이번 주 자기 사진만, 총무는 누구 것이든 올릴 수 있다(서버 규칙).
+    async submitProof({ memberId, weekStart, kind, blob }) {
+      return proofCall({ action: 'submit', member_id: memberId, week_start: weekStart, kind }, blob);
+    },
+
+    async removeProof(memberId, weekStart, kind) {
+      await proofCall({ action: 'remove', member_id: memberId, week_start: weekStart, kind });
+    },
+
+    // 한 사람의 한 주 사진. 사진을 볼 수 있는 주소(url)는 한 시간 동안만 쓸 수 있다.
+    async listProofs(memberId, weekStart) {
+      const { data, error } = await sb.from('proof_photos')
+        .select('kind, path, read_status, read_value, read_detail, uploaded_at')
+        .eq('member_id', memberId).eq('week_start', weekStart);
+      if (error) throw dbError(error);
+      if (!data.length) return [];
+      const signed = await sb.storage.from('proofs').createSignedUrls(data.map((r) => r.path), 3600);
+      if (signed.error) throw new ApiError('network', signed.error.message);
+      return data.map((r, i) => ({ ...r, read_value: num(r.read_value), url: (signed.data[i] && signed.data[i].signedUrl) || null }));
+    },
   };
+
+  async function proofCall(fields, blob) {
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) body.append(key, value);
+    if (blob) body.append('image', blob, 'photo.jpg');
+    const { data, error } = await sb.functions.invoke('proof-api', { body });
+    if (error) throw await functionError(error);
+    return data;
+  }
 }

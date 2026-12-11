@@ -127,6 +127,26 @@ input[type="date"].input { min-width: 0; }
 .form-error:not(:empty) { margin-bottom: 12px; }
 .notice { background: var(--amber-soft); color: var(--amber-ink); border-radius: var(--r-ctl); padding: 12px 16px; font-size: 14px; font-weight: 600; margin-bottom: 16px; }
 
+/* ---------- 사진 올리기(체중계, 걸음수 화면) ---------- */
+.shot { display: flex; align-items: center; gap: 12px; padding: 10px; margin-bottom: 12px; border-radius: var(--r-ctl); background: var(--field); }
+.shot-thumb { flex: none; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 12px; overflow: hidden; background: var(--card); color: var(--faint); }
+.shot-thumb svg { width: 24px; height: 24px; }
+.shot-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.shot-main { flex: 1; min-width: 0; }
+.shot-title { display: block; font-size: 14.5px; font-weight: 700; }
+.shot-note { font-size: 13px; color: var(--sub); margin-top: 1px; }
+.shot[data-tone="ok"] .shot-note { color: var(--green-ink); font-weight: 600; }
+.shot[data-tone="warn"] .shot-note { color: var(--amber-ink); font-weight: 600; }
+.shot-pick { position: relative; flex: none; display: inline-flex; align-items: center; height: 38px; padding: 0 14px; border-radius: 999px; background: var(--card); font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.shot-pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.shot-pick:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.shot.busy .shot-pick { opacity: .5; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .shot.busy .shot-thumb { animation: reading 1.1s ease-in-out infinite; }
+}
+@keyframes reading { 50% { opacity: .45; } }
+.cell-facts + .shots { margin-bottom: 18px; }
+
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 52px; padding: 0 22px; border: 0; border-radius: 999px;

@@ -52,10 +52,27 @@ const today = new Date();
 const lastWeek = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 7);
 const verdicts = (list, memberId) => list.filter((r) => r.member_id === memberId).map((r) => r.verdict).join(',');
 
+// 사진 시험에 쓰는 것. sample-scale.jpg 는 70.5kg 이 찍힌 것처럼 그린 가짜 체중계 사진이다.
+const mondayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
+const thisWeek = iso(mondayOf(today));
+const weekBefore = iso(mondayOf(lastWeek));
+const tuesday = iso(new Date(mondayOf(today).getFullYear(), mondayOf(today).getMonth(), mondayOf(today).getDate() + 1));
+const photo = new Blob([readFileSync(new URL('./sample-scale.jpg', import.meta.url))], { type: 'image/jpeg' });
+const notPhoto = new Blob(['사진이 아닌 글'], { type: 'image/jpeg' });
+const READ_STATUS = ['ok', 'unsure', 'unreadable', 'wrong_kind', 'no_reader', 'error'];
+// 자동 읽기가 켜져 있으면 70.5 로 읽혀야 하고, 꺼져 있으면(no_reader) 값 없이 보관만 된다.
+const readOk = (res) => !!res && READ_STATUS.includes(res.status) && (res.status !== 'ok' || res.value === 70.5);
+const readText = (res) => (res ? `${res.status}${res.value != null ? ' ' + res.value : ''}${res.detail && res.detail.reason ? ' ' + res.detail.reason : ''}` : '');
+async function opens(url) {
+  const res = await fetch(url);
+  return res.ok && (res.headers.get('content-type') || '').startsWith('image/jpeg');
+}
+
 /* ---------- 로그인 전 ---------- */
 const anon = newApi();
 await fails('로그인 없이 회원 목록', () => anon.listMembers(), ['not_allowed', 'db']);
 await fails('로그인 없이 기록 읽기', () => anon.listResults(2026, 4), ['not_allowed', 'db']);
+await fails('로그인 없이 사진 올리기', () => anon.submitProof({ memberId: '00000000-0000-0000-0000-000000000000', weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_signed_in');
 await fails('틀린 번호', () => anon.signInWithPin('0000'), 'bad_pin');
 await fails('숫자가 아닌 번호', () => anon.signInWithPin('12a4'), 'bad_pin');
 
@@ -116,6 +133,17 @@ await fails('장부: 시상금을 더하는 값으로', () => admin.addLedgerEnt
 const entry = (await admin.listLedger()).find((e) => e.year === 2099 && e.memo === '시험');
 record('장부 내역이 읽힘', !!entry && entry.delta_won === -100000);
 
+/* ---------- 사진(총무) ---------- */
+const past = await works('총무가 지난주 사진을 대신 올림', () => admin.submitProof({ memberId, weekStart: weekBefore, kind: 'weight', blob: photo }));
+record('읽기 결과가 정해진 값 중 하나', readOk(past), readText(past));
+await fails('사진이 아닌 파일', () => admin.submitProof({ memberId, weekStart: weekBefore, kind: 'steps', blob: notPhoto }), 'bad_image');
+await fails('월요일이 아닌 주', () => admin.submitProof({ memberId, weekStart: tuesday, kind: 'weight', blob: photo }), 'bad_request');
+await fails('먼 앞날의 주', () => admin.submitProof({ memberId, weekStart: '2099-01-05', kind: 'weight', blob: photo }), 'not_allowed');
+await fails('없는 종류', () => admin.submitProof({ memberId, weekStart: weekBefore, kind: 'face', blob: photo }), 'bad_request');
+let shots = await works('올린 사진 목록', () => admin.listProofs(memberId, weekBefore));
+record('사진 한 장이 있고 열림', !!shots && shots.length === 1 && shots[0].kind === 'weight' && !!shots[0].url && await opens(shots[0].url), shots && String(shots.length));
+record('사진 주소는 로그인 없이 그냥은 안 열림', !!shots && shots.length === 1 && !(await opens(shots[0].url.split('?')[0])));
+
 /* ---------- 일반 회원 ---------- */
 const member = newApi();
 await works('새 회원이 번호로 들어가기(승인 없이)', () => member.signInWithPin(memberPin));
@@ -139,6 +167,19 @@ await fails('장부 지우기', () => member.deleteLedgerEntry(entry.id), 'not_a
 await works('남의 정보 수정 시도(오류 없이 무시됨)', () => member.updateMember(me.id, { name: '바꿈' }));
 record('남의 정보는 바뀌지 않음', (await admin.me()).name === me.name);
 
+/* ---------- 사진(일반 회원) ---------- */
+const own = await works('이번 주 내 체중계 사진 올리기', () => member.submitProof({ memberId, weekStart: thisWeek, kind: 'weight', blob: photo }));
+record('읽기 결과가 정해진 값 중 하나(회원)', readOk(own), readText(own));
+await works('같은 자리에 다시 올리기', () => member.submitProof({ memberId, weekStart: thisWeek, kind: 'weight', blob: photo }));
+await fails('지난주 내 사진 올리기', () => member.submitProof({ memberId, weekStart: weekBefore, kind: 'weight', blob: photo }), 'not_allowed');
+await fails('남의 사진 올리기', () => member.submitProof({ memberId: me.id, weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_allowed');
+await fails('지난주 사진 지우기', () => member.removeProof(memberId, weekBefore, 'weight'), 'not_allowed');
+shots = await works('내 사진 목록', () => member.listProofs(memberId, thisWeek));
+record('다시 올려도 한 장이고 열림', !!shots && shots.length === 1 && !!shots[0].url && await opens(shots[0].url), shots && String(shots.length));
+record('총무가 올린 지난주 사진도 보임', ((await member.listProofs(memberId, weekBefore)) || []).length === 1);
+await works('이번 주 내 사진 지우기', () => member.removeProof(memberId, thisWeek, 'weight'));
+record('지운 사진은 목록에 없음', ((await member.listProofs(memberId, thisWeek)) || []).length === 0);
+
 /* ---------- 빼기와 지우기 ---------- */
 await works('장부 내역 지우기', () => admin.deleteLedgerEntry(entry.id));
 await works('기록 지우기(총무)', () => admin.deleteMeasurement(ownId));
@@ -148,6 +189,10 @@ await fails('빠진 회원은 기록을 읽지 못함', async () => {
   const got = await member.listResults(2099, 1);
   if (got.length === 0) throw Object.assign(new Error('empty'), { code: 'empty' });
 }, ['empty', 'not_allowed']);
+await fails('빠진 회원은 사진을 올리지 못함', () => member.submitProof({ memberId, weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_allowed');
+record('빠진 회원은 사진 목록을 보지 못함', ((await member.listProofs(memberId, weekBefore)) || []).length === 0);
+await works('지난주 사진 지우기(총무)', () => admin.removeProof(memberId, weekBefore, 'weight'));
+record('사진이 남지 않음', ((await admin.listProofs(memberId, weekBefore)) || []).length === 0);
 await fails('빠진 회원의 번호로는 못 들어감', () => newApi().signInWithPin(memberPin), 'bad_pin');
 await fails('들어온 적 있는 회원 줄 삭제는 막힘', () => admin.deleteMember(memberId), 'not_allowed');
 const spareId = await works('회원 추가(삭제용)', () => admin.addMember('zz_지울', sparePin));
