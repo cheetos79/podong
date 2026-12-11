@@ -814,6 +814,11 @@ function viewAdmin() {
         <p class="card-foot">쉬는 주에는 측정과 판정이 없고, 다음 측정일 계산에서도 빠집니다.</p>
       </section>
       <section class="card">
+        <div class="card-head"><h2 class="card-title">엑셀 내보내기</h2>
+          <button class="btn btn-sm" data-act="open-export">엑셀로 받기</button></div>
+        <p class="card-note">분기 요약, 주별 표, 기록, 목표, 장부를 엑셀 파일 하나로 내려받습니다.</p>
+      </section>
+      <section class="card">
         <div class="card-head"><h2 class="card-title">들어오기 보안</h2></div>
         <dl class="defs">
           <dt>틀린 번호</dt><dd>${state.failures == null ? '불러오지 못함' : `지난 7일 동안 ${state.failures}번`}</dd>
@@ -1121,6 +1126,36 @@ function sheetRest() {
     </form>`);
 }
 
+function sheetExport() {
+  const quarters = quarterList().reverse();
+  const years = [...new Set(quarters.map((p) => p.year))];
+  openSheet(`<h2 class="sheet-title">엑셀로 내보내기</h2>
+    <p class="sheet-sub">분기 요약, 주별 표, 기록, 목표, 장부를 엑셀 파일 하나에 담아 이 기기에 내려받습니다.</p>
+    <form data-form="excel">
+      <label class="field"><span class="field-label">내보낼 범위</span>
+        <select class="input" name="range">
+          <option value="all">전체 기간</option>
+          <optgroup label="한 해">${years.map((y) => `<option value="${y}">${y}년</option>`).join('')}</optgroup>
+          <optgroup label="한 분기">${quarters.map((p) => `<option value="${keyOf(p)}">${quarterText(p)}</option>`).join('')}</optgroup>
+        </select>
+        <p class="hint">파일에는 회원 이름과 몸무게가 들어 있습니다. 모임 밖으로 나가지 않게 다뤄 주세요.</p></label>
+      <p class="form-error" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit">엑셀 파일 받기</button>
+    </form>`);
+}
+
+// 만든 파일을 이 기기에 내려받게 한다.
+function saveFile(name, bytes, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 /* ---------- 자료 불러오기 ---------- */
 async function loadResults(p) {
   if (!state.results[keyOf(p)]) state.results[keyOf(p)] = await state.api.listResults(p.year, p.quarter);
@@ -1274,6 +1309,28 @@ const FORMS = {
     await done('장부에 넣었습니다');
   },
 
+  // 엑셀 내보내기. 화면에 있던 자료가 아니라 서버에서 새로 받아 파일을 만든다.
+  async excel(f) {
+    if (!isAdmin()) throw fail('not_admin');
+    const [year, quarter] = String(f.range).split('-').map(Number);
+    const range = f.range === 'all' ? { type: 'all' } : quarter ? { type: 'quarter', year, quarter } : { type: 'year', year };
+    const api = state.api;
+    const [{ exportFile }, members, results, targets, ledger, restWeeks] = await Promise.all([
+      import('./export.js'), api.listMembers(), api.listAllResults(), api.listAllTargets(), api.listLedger(), api.listRestWeeks(),
+    ]);
+    const file = exportFile({ members, results, targets, ledger, restWeeks }, {
+      range,
+      labels: { verdict: Object.fromEntries(Object.entries(VERDICT).map(([k, v]) => [k, v.label])), kind: KIND },
+      fineWon: FINE_WON,
+      current: quarterOf(today()),
+      now: new Date(),
+      by: state.me.name,
+    });
+    saveFile(file.name, file.bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    closeSheet();
+    toast('엑셀 파일을 내려받았습니다');
+  },
+
   async rest(f) {
     if (!f.date) throw fail('bad_date');
     const monday = mondayOf(parseISO(f.date));
@@ -1295,6 +1352,7 @@ const ACTIONS = {
   'open-record-new': (el) => sheetRecordNew({ member: el.dataset.member || '', date: el.dataset.date || '' }),
   'open-ledger-add': () => sheetLedgerAdd(),
   'open-rest': () => sheetRest(),
+  'open-export': () => sheetExport(),
   'open-quarter': (el) => sheetQuarter({ year: Number(el.dataset.year), quarter: Number(el.dataset.quarter) }),
 
   'quarter-move': async (el) => {

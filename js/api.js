@@ -31,6 +31,7 @@ function dbError(error) {
 }
 
 const num = (v) => (v == null ? null : Number(v));
+const resultRow = (r) => ({ ...r, weight_kg: num(r.weight_kg), prev_min: num(r.prev_min), target_kg: num(r.target_kg) });
 
 export function createApi(sb) {
   async function callFunction(body) {
@@ -122,6 +123,14 @@ export function createApi(sb) {
       return Object.fromEntries(data.map((r) => [r.member_id, Number(r.target_kg)]));
     },
 
+    // 모든 분기의 목표 몸무게(엑셀 내보내기용). 한 줄이 한 사람의 한 분기다.
+    async listAllTargets() {
+      const { data, error } = await sb.from('quarter_targets').select('member_id, year, quarter, target_kg')
+        .order('year').order('quarter');
+      if (error) throw dbError(error);
+      return data.map((r) => ({ ...r, target_kg: Number(r.target_kg) }));
+    },
+
     // 본인은 그 분기에 처음 한 번만 넣을 수 있고, 고치는 것은 총무만 된다(서버 규칙).
     async setTarget(memberId, year, quarter, kg, asAdmin) {
       const row = { member_id: memberId, year, quarter, target_kg: kg };
@@ -136,7 +145,20 @@ export function createApi(sb) {
       const { data, error } = await sb.from('measurement_results').select('*')
         .eq('year', year).eq('quarter', quarter).order('measured_on');
       if (error) throw dbError(error);
-      return data.map((r) => ({ ...r, weight_kg: num(r.weight_kg), prev_min: num(r.prev_min), target_kg: num(r.target_kg) }));
+      return data.map(resultRow);
+    },
+
+    // 모든 분기의 기록(엑셀 내보내기용). 서버가 한 번에 주는 줄 수에 한도가 있어, 전체 줄 수를 받아 두고 다 올 때까지 나눠 받는다.
+    async listAllResults() {
+      const out = [];
+      for (;;) {
+        const { data, error, count } = await sb.from('measurement_results').select('*', { count: 'exact' })
+          .order('measured_on').order('id').range(out.length, out.length + 999);
+        if (error) throw dbError(error);
+        out.push(...data);
+        if (!data.length || out.length >= (count || 0)) break;
+      }
+      return out.map(resultRow);
     },
 
     // 분기별·사람별 요약(벌금 횟수, 시작·마지막·최저 몸무게).

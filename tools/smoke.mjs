@@ -4,6 +4,7 @@
 // 끝나면 zz_ 회원과 그 계정을 DB에서 지운다. 실제 회원의 번호는 쓰지 않는다.
 import { readFileSync } from 'node:fs';
 import { createApi } from '../js/api.js';
+import { exportFile } from '../js/export.js';
 import { SUPABASE_URL, SUPABASE_KEY } from '../js/config.js';
 
 // 브라우저용 묶음 파일(var supabase = ...)을 그대로 읽어 같은 코드를 시험한다.
@@ -72,6 +73,8 @@ async function opens(url) {
 const anon = newApi();
 await fails('로그인 없이 회원 목록', () => anon.listMembers(), ['not_allowed', 'db']);
 await fails('로그인 없이 기록 읽기', () => anon.listResults(2026, 4), ['not_allowed', 'db']);
+await fails('로그인 없이 전체 기록 읽기', () => anon.listAllResults(), ['not_allowed', 'db']);
+await fails('로그인 없이 전체 목표 읽기', () => anon.listAllTargets(), ['not_allowed', 'db']);
 await fails('로그인 없이 사진 올리기', () => anon.submitProof({ memberId: '00000000-0000-0000-0000-000000000000', weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_signed_in');
 await fails('틀린 번호', () => anon.signInWithPin('0000'), 'bad_pin');
 await fails('숫자가 아닌 번호', () => anon.signInWithPin('12a4'), 'bad_pin');
@@ -121,6 +124,23 @@ record('요약: 확인 필요 벌금 1건, 시작 75, 마지막 74.5, 최저 74'
 const confirmed = await works('확인 필요 한꺼번에 풀기', () => admin.confirmQuarter(2099, 1));
 summary = (await admin.listSummary()).find((s) => s.year === 2099 && s.member_id === memberId);
 record('확정 뒤 벌금 1건으로 잡힘', confirmed === 1 && summary.fines === 1 && summary.fines_unconfirmed === 0, `${confirmed}/${JSON.stringify(summary)}`);
+
+/* ---------- 엑셀 내보내기가 쓰는 전체 읽기 ---------- */
+const everything = await works('전체 기록 읽기', () => admin.listAllResults()) || [];
+const testQuarter = everything.filter((r) => r.year === 2099 && r.quarter === 1);
+record('전체 기록에 시험 분기가 판정과 함께 들어 있음', verdicts(testQuarter, memberId) === 'baseline,waived,pass,exempt_steps,fine', verdicts(testQuarter, memberId));
+const allTargets = await works('전체 목표 읽기', () => admin.listAllTargets());
+record('전체 목표는 한 줄이 한 사람의 한 분기', Array.isArray(allTargets) && allTargets.every((t) => t.member_id && t.year && t.quarter && typeof t.target_kg === 'number'));
+await works('엑셀 파일 만들기', async () => {
+  const [members, ledger, restWeeks] = await Promise.all([admin.listMembers(), admin.listLedger(), admin.listRestWeeks()]);
+  const file = exportFile({ members, results: everything, targets: allTargets, ledger, restWeeks }, {
+    range: { type: 'quarter', year: 2099, quarter: 1 },
+    labels: { verdict: { baseline: '기준', pass: '통과', exempt_target: '목표 면제', exempt_steps: '걸음수 면제', fine: '벌금', waived: '면제', pending: '판정 대기' }, kind: { opening: '넘어온 돈', prize: '시상금', expense: '지출', adjust: '조정' } },
+    fineWon: 10000, current: { year: 2099, quarter: 1 }, now: new Date(), by: me.name,
+  });
+  const zipped = file.bytes[0] === 0x50 && file.bytes[1] === 0x4b && file.bytes[2] === 3 && file.bytes[3] === 4;
+  if (!zipped || !file.name.endsWith('.xlsx') || file.bytes.length < 5000) throw Object.assign(new Error(`${file.name} ${file.bytes.length}`), { code: 'bad_file' });
+});
 
 /* ---------- 쉬는 주, 장부 ---------- */
 await works('쉬는 주 넣기', () => admin.addRestWeek('2099-03-02', '시험'));
@@ -196,6 +216,7 @@ await fails('빠진 회원은 기록을 읽지 못함', async () => {
   const got = await member.listResults(2099, 1);
   if (got.length === 0) throw Object.assign(new Error('empty'), { code: 'empty' });
 }, ['empty', 'not_allowed']);
+record('빠진 회원은 전체 기록도 읽지 못함', ((await member.listAllResults()) || []).length === 0);
 await fails('빠진 회원은 사진을 올리지 못함', () => member.submitProof({ memberId, weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_allowed');
 record('빠진 회원은 사진 목록을 보지 못함', ((await member.listProofs(memberId, weekBefore)) || []).length === 0);
 await works('지난주 사진 지우기(총무)', () => admin.removeProof(memberId, weekBefore, 'weight'));

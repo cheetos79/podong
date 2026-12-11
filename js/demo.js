@@ -186,6 +186,13 @@ export function createDemoApi(mode) {
     async loginFailures() { needAdmin(); return failures; },
 
     async listTargets(year, quarter) { needActive(); return { ...(targets[key({ year, quarter })] || {}) }; },
+    async listAllTargets() {
+      needActive();
+      return Object.entries(targets).flatMap(([k, kgs]) => {
+        const [year, quarter] = k.split('-').map(Number);
+        return Object.entries(kgs).map(([member_id, target_kg]) => ({ member_id, year, quarter, target_kg }));
+      });
+    },
     async setTarget(memberId, year, quarter, kg, asAdmin) {
       const k = key({ year, quarter });
       targets[k] = targets[k] || {};
@@ -195,6 +202,11 @@ export function createDemoApi(mode) {
     },
 
     async listResults(year, quarter) { needActive(); return copy(judged({ year, quarter })); },
+    async listAllResults() {
+      needActive();
+      const periods = new Map(measurements.map((r) => [key(r), { year: r.year, quarter: r.quarter }]));
+      return copy([...periods.values()].flatMap((p) => judged(p)));
+    },
     async listSummary() {
       needActive();
       const out = [];
