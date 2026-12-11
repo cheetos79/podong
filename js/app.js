@@ -490,9 +490,14 @@ function cardNext() {
 function cardWeek(active) {
   const monday = mondayOf(today());
   const rest = state.restWeeks.find((w) => w.week_start === iso(monday));
-  const head = `<div class="card-head"><h2 class="card-title">이번 주 기록</h2><span class="badge">${dayText(monday)} 주</span></div>`;
+  const badge = `<span class="badge">${dayText(monday)} 주</span>`;
+  const headOf = (end) => `<div class="card-head"><h2 class="card-title">이번 주 기록</h2>${end}</div>`;
+  // 총무는 기록 화면과 같은 '기록 넣기'를 여기서도 쓴다.
+  const head = headOf(isAdmin()
+    ? `<span class="card-head-end">${badge}<button class="btn btn-sm" data-act="open-record-new">기록 넣기</button></span>`
+    : badge);
   if (rest) {
-    return `<section class="card">${head}
+    return `<section class="card">${headOf(badge)}
       <p class="week-rest">이번 주는 쉬는 주입니다.</p>
       <p class="card-note">${rest.reason ? esc(rest.reason) : '측정과 판정이 없습니다.'}</p>
     </section>`;

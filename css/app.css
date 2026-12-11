@@ -172,6 +172,7 @@ input[type="date"].input { min-width: 0; }
 .card { background: var(--card); border-radius: var(--r-card); padding: 20px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .card-title { font-size: 15px; font-weight: 700; }
+.card-head-end { display: flex; align-items: center; gap: 8px; }
 .card-note { color: var(--sub); font-size: 14px; }
 
 .tabbar {
