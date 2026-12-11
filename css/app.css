@@ -270,6 +270,10 @@ input[type="date"].input { min-width: 0; }
 .delta b { display: block; font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
 .delta small { font-size: 12.5px; font-weight: 600; color: var(--sub); }
 
+.card-title-sub { margin-left: 8px; color: var(--sub); font-weight: 600; }
+.qpick { display: flex; gap: 8px; margin-bottom: 12px; }
+.qpick-select { height: 38px; padding: 0 8px 0 14px; border: 1.5px solid transparent; border-radius: 999px; background: var(--field); color: var(--ink); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.qpick-select:focus-visible { border-color: var(--ink); background: var(--card); outline: none; }
 .log-wrap { overflow-x: auto; margin: 0 -20px; padding: 0 20px; }
 .log { width: 100%; min-width: calc(40px + var(--cols) * 62px); border-collapse: collapse; table-layout: fixed; }
 .log th, .log td { padding: 0; text-align: center; font-weight: inherit; }

@@ -576,6 +576,36 @@ function quarterNav() {
   </div>`;
 }
 
+// 주별 기록에서 연도와 분기를 바로 골라 예전 기록으로 간다. 기록이 있는 분기만 나온다.
+function quarterPick() {
+  const list = quarterList();
+  const years = [...new Set(list.map((p) => p.year))].sort((a, b) => b - a);
+  const quarters = list.filter((p) => p.year === state.view.year);
+  return `<div class="qpick">
+      <select class="qpick-select" data-pick="year" aria-label="연도">${years.map((y) => `<option value="${y}" ${y === state.view.year ? 'selected' : ''}>${y}년</option>`).join('')}</select>
+      <select class="qpick-select" data-pick="quarter" aria-label="분기">${quarters.map((p) => `<option value="${p.quarter}" ${p.quarter === state.view.quarter ? 'selected' : ''}>${p.quarter}분기</option>`).join('')}</select>
+    </div>`;
+}
+
+async function pickQuarter(el) {
+  const box = el.closest('.qpick');
+  const year = Number(box.querySelector('[data-pick="year"]').value);
+  const quarter = Number(box.querySelector('[data-pick="quarter"]').value);
+  // 연도를 바꿨는데 그 해에 같은 분기가 없으면 그 해의 마지막 분기로 간다.
+  const inYear = quarterList().filter((p) => p.year === year);
+  const p = inYear.find((x) => x.quarter === quarter) || inYear[inYear.length - 1];
+  if (!p) return;
+  try {
+    await loadResults(p);
+    state.view = p;
+  } catch (e) {
+    toast(messageOf(e));
+  }
+  render();
+  const again = document.querySelector(`.qpick [data-pick="${el.dataset.pick}"]`);
+  if (again) again.focus();
+}
+
 function viewLog() {
   const rows = resultsOf(state.view);
   const stats = state.summary.filter((s) => keyOf(s) === keyOf(state.view));
@@ -661,8 +691,9 @@ function viewLog() {
         <p class="card-foot">퍼센트는 분기 첫 몸무게와 가장 최근 몸무게를 견준 값입니다.</p>
       </section>
       <section class="card">
-        <div class="card-head"><h2 class="card-title">주별 기록</h2>
+        <div class="card-head"><h2 class="card-title">주별 기록<span class="card-title-sub">${quarterText(state.view)}</span></h2>
           ${isAdmin() ? '<button class="btn btn-sm" data-act="open-record-new">기록 넣기</button>' : ''}</div>
+        ${quarterPick()}
         ${table}
       </section>
     </div>`;
@@ -1384,6 +1415,7 @@ document.addEventListener('change', (ev) => {
   const el = ev.target;
   if (!el.matches) return;
   if (el.matches('[data-shot-file]')) pickShot(el);
+  else if (el.matches('.qpick [data-pick]')) pickQuarter(el);
   else if (el.matches('form[data-form="record"] [name="date"], form[data-form="record"] [name="member"]')) syncShots(el.form);
 });
 
