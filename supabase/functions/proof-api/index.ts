@@ -193,8 +193,27 @@ function judge(kind: Kind, seen: Seen, weekStart: string): Reading {
   return { status, value: total, detail };
 }
 
-async function readPhoto(kind: Kind, bytes: Uint8Array, weekStart: string): Promise<Reading> {
-  const client = new Anthropic({ timeout: 60_000, maxRetries: 1 });
+// 비밀 값으로 넣어 둔 API 키. 붙여 넣다 섞인 공백·줄바꿈·보이지 않는 글자는 걷어 낸다.
+const INVISIBLE = new Set([0x200b, 0x200c, 0x200d, 0xfeff]);
+function readerKey(): string | null {
+  const raw = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!raw) return null;
+  return [...raw].filter((c) => !/\s/.test(c) && !INVISIBLE.has(c.charCodeAt(0))).join("") || null;
+}
+
+// 키가 키처럼 생겼는지만 본다. 아니면 로그에 생김새(길이 등)만 남기고 키 내용은 남기지 않는다.
+function keyUsable(key: string): boolean {
+  if (/^sk-ant-[\x21-\x7E]{20,}$/.test(key)) return true;
+  console.error("proof-api reader: key not usable", JSON.stringify({
+    length: key.length,
+    prefix: key.startsWith("sk-ant-"),
+    nonAscii: [...key].filter((c) => c.charCodeAt(0) > 126).length,
+  }));
+  return false;
+}
+
+async function readPhoto(kind: Kind, bytes: Uint8Array, weekStart: string, apiKey: string): Promise<Reading> {
+  const client = new Anthropic({ apiKey, timeout: 60_000, maxRetries: 1 });
   let response;
   try {
     response = await client.beta.messages.create({
@@ -252,42 +271,57 @@ async function readPhoto(kind: Kind, bytes: Uint8Array, weekStart: string): Prom
 /* ---------- 요청 처리 ---------- */
 const pathOf = (memberId: string, weekStart: string, kind: Kind) => `${memberId}/${weekStart}-${kind}.jpg`;
 
-async function submit(db: SupabaseClient, me: Member, form: FormData): Promise<Response> {
+type Target = { kind: Kind; weekStart: string; memberId: string };
+
+// 어느 회원의 어느 주, 어떤 사진인지 읽고 다뤄도 되는지 본다. 안 되면 돌려줄 답을 준다.
+async function targetOf(db: SupabaseClient, me: Member, form: FormData): Promise<Target | Response> {
   const kind = String(form.get("kind") ?? "") as Kind;
   const weekStart = String(form.get("week_start") ?? "");
   const memberId = String(form.get("member_id") ?? "") || me.id;
-  const image = form.get("image");
   if (kind !== "weight" && kind !== "steps") return json(400, { code: "bad_request" });
   if (!isMonday(weekStart) || !/^[0-9a-f-]{36}$/i.test(memberId)) return json(400, { code: "bad_request" });
   if (!(await allowed(db, me, memberId, weekStart))) return json(403, { code: "not_allowed" });
+  return { kind, weekStart, memberId };
+}
 
+// 올라온 사진 파일을 꺼낸다. 사진이 아니거나 너무 크면 돌려줄 답을 준다.
+async function photoOf(form: FormData): Promise<Uint8Array | Response> {
+  const image = form.get("image");
   if (!(image instanceof File) || image.size === 0) return json(400, { code: "bad_image" });
   if (image.size > MAX_BYTES) return json(413, { code: "too_big" });
   const bytes = new Uint8Array(await image.arrayBuffer());
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return json(400, { code: "bad_image" });
+  return bytes;
+}
+
+// 사진을 한 번 읽는다. 키가 없거나 하루 한도를 넘으면 모델을 부르지 않는다.
+async function tryRead(db: SupabaseClient, me: Member, kind: Kind, bytes: Uint8Array, weekStart: string): Promise<Reading> {
+  const apiKey = readerKey();
+  if (!apiKey) return { status: "no_reader", value: null, detail: {} };
+  if (!keyUsable(apiKey)) return { status: "error", value: null, detail: { reason: "key_format" } };
+  const quota = await db.rpc("proof_read_check", { p_member: me.id });
+  if (quota.error) throw quota.error;
+  if (quota.data !== true) return { status: "error", value: null, detail: { reason: "limit" } };
+  try {
+    return await readPhoto(kind, bytes, weekStart, apiKey);
+  } catch (e) {
+    console.error("proof-api reader: failed", e instanceof Error ? e.message : e);
+    return { status: "error", value: null, detail: { reason: "api" } };
+  }
+}
+
+async function submit(db: SupabaseClient, me: Member, form: FormData): Promise<Response> {
+  const target = await targetOf(db, me, form);
+  if (target instanceof Response) return target;
+  const { kind, weekStart, memberId } = target;
+  const bytes = await photoOf(form);
+  if (bytes instanceof Response) return bytes;
 
   const path = pathOf(memberId, weekStart, kind);
   const stored = await db.storage.from(BUCKET).upload(path, bytes, { contentType: "image/jpeg", upsert: true });
   if (stored.error) throw stored.error;
 
-  let reading: Reading;
-  if (!Deno.env.get("ANTHROPIC_API_KEY")) {
-    reading = { status: "no_reader", value: null, detail: {} };
-  } else {
-    const quota = await db.rpc("proof_read_check", { p_member: me.id });
-    if (quota.error) throw quota.error;
-    if (quota.data !== true) {
-      reading = { status: "error", value: null, detail: { reason: "limit" } };
-    } else {
-      try {
-        reading = await readPhoto(kind, bytes, weekStart);
-      } catch (e) {
-        console.error("proof-api reader: failed", e instanceof Error ? e.message : e);
-        reading = { status: "error", value: null, detail: { reason: "api" } };
-      }
-    }
-  }
-
+  const reading = await tryRead(db, me, kind, bytes, weekStart);
   const saved = await db.from("proof_photos").upsert({
     member_id: memberId,
     week_start: weekStart,
@@ -305,13 +339,37 @@ async function submit(db: SupabaseClient, me: Member, form: FormData): Promise<R
   return json(200, reading);
 }
 
+// 못 읽은 체중계 사진을, 화면이 90도 돌려 보낸 사본으로 한 번 더 읽는다.
+// 숫자가 옆으로 누운 사진은 못 읽어도 돌리면 읽히기 때문이다. 보관한 사진은 그대로 두고 읽은 결과만 고친다.
+async function reread(db: SupabaseClient, me: Member, form: FormData): Promise<Response> {
+  const target = await targetOf(db, me, form);
+  if (target instanceof Response) return target;
+  const { kind, weekStart, memberId } = target;
+  if (kind !== "weight") return json(400, { code: "bad_request" });
+
+  const row = await db.from("proof_photos").select("read_status")
+    .eq("member_id", memberId).eq("week_start", weekStart).eq("kind", kind).maybeSingle();
+  if (row.error) throw row.error;
+  if (!row.data) return json(404, { code: "no_photo" });
+  if (row.data.read_status !== "unreadable") return json(409, { code: "not_needed" });
+  const bytes = await photoOf(form);
+  if (bytes instanceof Response) return bytes;
+
+  const reading = await tryRead(db, me, kind, bytes, weekStart);
+  if (reading.value != null) {
+    reading.detail.turned = true;
+    const saved = await db.from("proof_photos")
+      .update({ read_status: reading.status, read_value: reading.value, read_detail: reading.detail })
+      .eq("member_id", memberId).eq("week_start", weekStart).eq("kind", kind);
+    if (saved.error) throw saved.error;
+  }
+  return json(200, reading);
+}
+
 async function remove(db: SupabaseClient, me: Member, form: FormData): Promise<Response> {
-  const kind = String(form.get("kind") ?? "") as Kind;
-  const weekStart = String(form.get("week_start") ?? "");
-  const memberId = String(form.get("member_id") ?? "") || me.id;
-  if (kind !== "weight" && kind !== "steps") return json(400, { code: "bad_request" });
-  if (!isMonday(weekStart) || !/^[0-9a-f-]{36}$/i.test(memberId)) return json(400, { code: "bad_request" });
-  if (!(await allowed(db, me, memberId, weekStart))) return json(403, { code: "not_allowed" });
+  const target = await targetOf(db, me, form);
+  if (target instanceof Response) return target;
+  const { kind, weekStart, memberId } = target;
 
   const gone = await db.storage.from(BUCKET).remove([pathOf(memberId, weekStart, kind)]);
   if (gone.error) throw gone.error;
@@ -341,6 +399,7 @@ Deno.serve(async (req: Request) => {
     }
     const action = form.get("action");
     if (action === "submit") return await submit(db, me, form);
+    if (action === "reread") return await reread(db, me, form);
     if (action === "remove") return await remove(db, me, form);
     return json(400, { code: "unknown_action" });
   } catch (e) {

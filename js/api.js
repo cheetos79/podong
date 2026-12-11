@@ -209,6 +209,11 @@ export function createApi(sb) {
       return proofCall({ action: 'submit', member_id: memberId, week_start: weekStart, kind }, blob);
     },
 
+    // 못 읽은 체중계 사진을 90도 돌린 사본(blob)으로 한 번 더 읽게 한다. 보관된 사진은 바뀌지 않는다.
+    async rereadProof({ memberId, weekStart, kind, blob }) {
+      return proofCall({ action: 'reread', member_id: memberId, week_start: weekStart, kind }, blob);
+    },
+
     async removeProof(memberId, weekStart, kind) {
       await proofCall({ action: 'remove', member_id: memberId, week_start: weekStart, kind });
     },

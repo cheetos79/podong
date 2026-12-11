@@ -75,6 +75,7 @@ export function createDemoApi(mode) {
 
   // 올려 둔 사진. 가짜 화면에서는 숫자만 그린 그림을 사진 대신 쓴다.
   // 주소 끝에 &read=unsure 처럼 붙이면 그 읽기 결과를 볼 수 있다(ok, unsure, unreadable, wrong_kind, no_reader, error).
+  // &read=turned 는 처음에는 못 읽고, 돌려서 다시 읽었을 때 읽히는 경우다.
   const picture = (text) => `data:image/svg+xml,${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240"><rect width="240" height="240" fill="#d9dde3"/><rect x="50" y="88" width="140" height="64" rx="12" fill="#17181a"/><text x="120" y="132" text-anchor="middle" font-family="monospace" font-size="34" font-weight="700" fill="#fff">${text}</text></svg>`)}`;
   const proofKey = (memberId, week, kind) => `${memberId}|${week}|${kind}`;
@@ -278,7 +279,7 @@ export function createDemoApi(mode) {
       const me = needActive();
       if (me.role !== 'admin' && (memberId !== me.id || weekStart !== iso(monday))) throw new ApiError('not_allowed');
       await new Promise((resolve) => setTimeout(resolve, 900));
-      const status = forced || 'ok';
+      const status = forced === 'turned' ? 'unreadable' : (forced || 'ok');
       const value = ['ok', 'unsure'].includes(status) ? (kind === 'weight' ? 71.3 : 104230) : null;
       const detail = {
         ok: { confidence: 'high', note: '' },
@@ -290,6 +291,15 @@ export function createDemoApi(mode) {
         uploaded_at: new Date().toISOString(), url: URL.createObjectURL(blob),
       });
       return { status, value, detail };
+    },
+    // 돌려서 다시 읽기. 가짜 화면에서는 &read=turned 일 때만 숫자가 읽힌다.
+    async rereadProof({ memberId, weekStart, kind }) {
+      needActive();
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const kept = proofs.get(proofKey(memberId, weekStart, kind));
+      if (!kept || forced !== 'turned') return { status: 'unreadable', value: null, detail: {} };
+      Object.assign(kept, { read_status: 'ok', read_value: 71.3, read_detail: { confidence: 'high', note: '', turned: true } });
+      return { status: kept.read_status, value: kept.read_value, detail: kept.read_detail };
     },
     async removeProof(memberId, weekStart, kind) {
       needActive();

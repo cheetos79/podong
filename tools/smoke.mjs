@@ -140,6 +140,12 @@ await fails('사진이 아닌 파일', () => admin.submitProof({ memberId, weekS
 await fails('월요일이 아닌 주', () => admin.submitProof({ memberId, weekStart: tuesday, kind: 'weight', blob: photo }), 'bad_request');
 await fails('먼 앞날의 주', () => admin.submitProof({ memberId, weekStart: '2099-01-05', kind: 'weight', blob: photo }), 'not_allowed');
 await fails('없는 종류', () => admin.submitProof({ memberId, weekStart: weekBefore, kind: 'face', blob: photo }), 'bad_request');
+// 돌려서 다시 읽기는 못 읽은 체중계 사진에만 된다.
+await fails('올린 적 없는 자리 다시 읽기', () => admin.rereadProof({ memberId, weekStart: thisWeek, kind: 'weight', blob: photo }), 'no_photo');
+await fails('걸음수 화면 다시 읽기', () => admin.rereadProof({ memberId, weekStart: weekBefore, kind: 'steps', blob: photo }), 'bad_request');
+if (past && past.status !== 'unreadable') {
+  await fails('읽힌 사진 다시 읽기', () => admin.rereadProof({ memberId, weekStart: weekBefore, kind: 'weight', blob: photo }), 'not_needed');
+}
 let shots = await works('올린 사진 목록', () => admin.listProofs(memberId, weekBefore));
 record('사진 한 장이 있고 열림', !!shots && shots.length === 1 && shots[0].kind === 'weight' && !!shots[0].url && await opens(shots[0].url), shots && String(shots.length));
 record('사진 주소는 로그인 없이 그냥은 안 열림', !!shots && shots.length === 1 && !(await opens(shots[0].url.split('?')[0])));
@@ -173,6 +179,7 @@ record('읽기 결과가 정해진 값 중 하나(회원)', readOk(own), readTex
 await works('같은 자리에 다시 올리기', () => member.submitProof({ memberId, weekStart: thisWeek, kind: 'weight', blob: photo }));
 await fails('지난주 내 사진 올리기', () => member.submitProof({ memberId, weekStart: weekBefore, kind: 'weight', blob: photo }), 'not_allowed');
 await fails('남의 사진 올리기', () => member.submitProof({ memberId: me.id, weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_allowed');
+await fails('남의 사진 다시 읽기', () => member.rereadProof({ memberId: me.id, weekStart: thisWeek, kind: 'weight', blob: photo }), 'not_allowed');
 await fails('지난주 사진 지우기', () => member.removeProof(memberId, weekBefore, 'weight'), 'not_allowed');
 shots = await works('내 사진 목록', () => member.listProofs(memberId, thisWeek));
 record('다시 올려도 한 장이고 열림', !!shots && shots.length === 1 && !!shots[0].url && await opens(shots[0].url), shots && String(shots.length));

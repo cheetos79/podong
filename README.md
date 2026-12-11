@@ -22,7 +22,7 @@ python -m http.server 8791 --bind 127.0.0.1
 
 - `http://localhost:8791/` 실제 서버에 연결된 화면
 - `http://localhost:8791/?demo=admin` 가짜 자료로 화면만 보기(`admin`, `member`, `left`, `out`). 가짜 화면에서는 아무 4자리나 들어가고 `0000`은 틀린 번호, `9999`는 잠긴 상태를 보여 준다
-- 가짜 화면에서 사진을 올리면 정해 둔 숫자가 읽힌 것처럼 나온다. 주소에 `&read=unsure`처럼 붙이면 다른 읽기 결과를 볼 수 있다(`ok`, `unsure`, `unreadable`, `wrong_kind`, `no_reader`, `error`)
+- 가짜 화면에서 사진을 올리면 정해 둔 숫자가 읽힌 것처럼 나온다. 주소에 `&read=unsure`처럼 붙이면 다른 읽기 결과를 볼 수 있다(`ok`, `unsure`, `unreadable`, `wrong_kind`, `no_reader`, `error`, 돌려서 다시 읽어 읽힌 경우는 `turned`)
 
 ## 지금까지 만든 범위
 
@@ -38,7 +38,8 @@ python -m http.server 8791 --bind 127.0.0.1
 
 - 사진은 화면에서 긴 쪽 2400px 이하 JPG로 줄여서 올린다(찍은 곳 같은 사진 속 부가 정보는 이때 빠진다). 서버는 공개 주소가 없는 보관함 `proofs`에 `회원id/주-종류.jpg`로 두고, 들어온 회원만 한 시간짜리 주소로 본다. 같은 주·같은 종류는 한 장만 남는다.
 - 숫자 읽기는 Claude API(`claude-opus-5-5`)에 사진 한 장만 보내서 한다. 회원 이름이나 번호는 보내지 않는다. 모델이 답을 거절하면 다른 모델로 한 번 더 돌리는 기능(server-side fallback)을 켜 두었다.
-- 읽기를 켜려면 Supabase 대시보드의 Edge Functions > Secrets에 `ANTHROPIC_API_KEY`를 넣는다. 없으면 사진만 보관하고 숫자는 직접 적는다(`no_reader`).
+- 읽기를 켜려면 Supabase 대시보드의 Edge Functions > Secrets에 `ANTHROPIC_API_KEY`를 넣는다. 없으면 사진만 보관하고 숫자는 직접 적는다(`no_reader`). 넣은 값이 키 모양(`sk-ant-`로 시작)이 아니면 읽지 않고 `error`(`key_format`)로 돌려준다.
+- 체중계 숫자가 옆으로 누운 사진은 못 읽는 일이 있다. 못 읽으면(`unreadable`) 화면이 사진을 90도 돌린 사본을 보내 한 번 더 읽게 한다(`reread`). 보관한 사진은 처음 올린 그대로 두고 읽은 결과만 고친다.
 - 걸음수는 "총 걸음"을 읽고, 하루 평균×7과 맞지 않거나 화면의 7일이 측정 주와 동떨어지면 "확인 필요"(`unsure`)로 돌려준다.
 - 자동 읽기는 한 사람 하루 40번, 모두 합쳐 하루 150번까지만 한다.
 

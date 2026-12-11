@@ -342,7 +342,8 @@ function syncShots(form) {
 }
 
 // 올리기 전에 사진을 줄인다. 다시 그리면서 찍은 곳 같은 사진 속 부가 정보도 빠진다.
-async function shrinkImage(file) {
+// turn 이 참이면 시계 방향으로 90도 돌려 그린다.
+async function shrinkImage(file, turn = false) {
   const MAX_SIDE = 2400;
   let source;
   try {
@@ -359,13 +360,19 @@ async function shrinkImage(file) {
   const width = source.naturalWidth || source.width;
   const height = source.naturalHeight || source.height;
   const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(width * scale));
-  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.width = turn ? h : w;
+  canvas.height = turn ? w : h;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  if (turn) {
+    ctx.translate(h, 0);
+    ctx.rotate(Math.PI / 2);
+  }
+  ctx.drawImage(source, 0, 0, w, h);
   if (source.close) source.close();
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
   if (!blob) throw fail('bad_image');
@@ -392,7 +399,15 @@ async function pickShot(input) {
   const url = URL.createObjectURL(blob);
   paintShot(el, { url, text: '사진을 읽는 중입니다', busy: true });
   try {
-    const res = await state.api.submitProof({ memberId: member, weekStart: week, kind, blob });
+    let res = await state.api.submitProof({ memberId: member, weekStart: week, kind, blob });
+    // 숫자가 옆으로 누운 체중계 사진은 못 읽는 일이 있어, 90도 돌린 사본으로 한 번 더 읽어 본다.
+    if (kind === 'weight' && res.status === 'unreadable') {
+      try {
+        const turned = await shrinkImage(file, true);
+        const again = await state.api.rereadProof({ memberId: member, weekStart: week, kind, blob: turned });
+        if (again.value != null) res = again;
+      } catch (_) { /* 다시 읽기가 안 되면 처음 결과를 그대로 알린다 */ }
+    }
     if (!el.isConnected) return;
     paintShot(el, { url, has: true, ...freshNote(kind, { read_status: res.status, read_value: res.value, read_detail: res.detail }) });
     const field = form && form.elements[SHOTS[kind].field];
