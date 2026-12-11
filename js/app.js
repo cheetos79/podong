@@ -221,6 +221,17 @@ function ledgerModel() {
   return { quarters, balance, fines: total('fines'), unconfirmed: total('unconfirmed'), pending: total('pending') };
 }
 
+// 분기 시상자: 분기 첫 몸무게와 마지막 몸무게를 견줘 감소율이 가장 큰 사람.
+// 두 번 이상 잰 사람이 둘 이상이고, 실제로 줄었을 때만 정한다. 이번 분기는 지금까지의 1위다.
+function quarterWinner(p) {
+  const rated = state.summary
+    .filter((s) => keyOf(s) === keyOf(p) && s.first_kg != null && s.weighed >= 2)
+    .map((s) => ({ id: s.member_id, rate: s.last_kg / s.first_kg - 1, first: s.first_kg, last: s.last_kg }));
+  if (rated.length < 2) return null;
+  const best = rated.reduce((a, b) => (b.rate < a.rate ? b : a));
+  return best.rate < 0 ? best : null;
+}
+
 /* ---------- 사진(체중계, 걸음수 화면) ---------- */
 // 이 날부터는 본인이 넣는 기록에 체중계 사진이 있어야 한다. 그 전에는 사진 없이도 저장된다.
 const PHOTO_REQUIRED_FROM = '2027-01-01';
@@ -634,7 +645,7 @@ function viewLog() {
 
   // 분기 요약: 시작 → 최근, 시작 대비 변화, 벌금 횟수
   const changes = stats.filter((s) => s.first_kg != null && s.weighed >= 2).map((s) => ({ id: s.member_id, rate: s.last_kg / s.first_kg - 1 }));
-  const best = changes.length >= 2 ? changes.reduce((a, b) => (b.rate < a.rate ? b : a)) : null;
+  const best = quarterWinner(state.view);
   const isNow = keyOf(state.view) === keyOf(state.now);
   const summaryRows = cols.map((m) => {
     const s = stats.find((x) => x.member_id === m.id);
@@ -646,7 +657,7 @@ function viewLog() {
     const extra = s && s.fines_unconfirmed ? `, 확인 필요 ${s.fines_unconfirmed}회` : '';
     return `<li><div class="row">${avatar(m)}
       <span class="row-main">
-        <span class="row-name">${esc(m.name)}${best && best.id === m.id && best.rate < 0 ? `<span class="badge badge-lead">${isNow ? '지금 1위' : '감량 1위'}</span>` : ''}</span>
+        <span class="row-name">${esc(m.name)}${best && best.id === m.id ? `<span class="badge badge-lead">${isNow ? '지금 1위' : '시상자'}</span>` : ''}</span>
         <span class="row-meta">${meta}</span>
       </span>
       <span class="delta"><b>${change ? `${change.rate > 0 ? '+' : ''}${(change.rate * 100).toFixed(1)}%` : '-'}</b><small>벌금 ${fines}회${extra}</small></span>
@@ -740,6 +751,22 @@ function viewLedger() {
     </button></li>`;
   }).join('');
 
+  // 분기마다 감소율이 가장 큰 사람. 최근 분기가 위.
+  const awardRows = quarterList().reverse().map((p) => {
+    const w = quarterWinner(p);
+    const m = w ? byId(w.id) : null;
+    const now = keyOf(p) === keyOf(state.now);
+    const end = m
+      ? `<span class="award-who">${avatar(m, 'sm')}<span>${esc(m.name)}</span></span>
+        <span class="delta"><b>${(w.rate * 100).toFixed(2)}%</b>${now ? '<small>지금 1위</small>' : ''}</span>`
+      : `<span class="row-end">${now ? '아직 없음' : '없음'}</span>`;
+    return `<li><div class="row">
+      <span class="row-main"><span class="row-name">${quarterText(p)}</span>
+        ${m ? `<span class="row-meta">${kgText(w.first)} → ${kgText(w.last)}kg</span>` : ''}</span>
+      ${end}
+    </div></li>`;
+  }).join('');
+
   const people = state.members.map((m) => {
     const mine = state.summary.filter((s) => s.member_id === m.id);
     return { m, fines: mine.reduce((sum, s) => sum + s.fines, 0), unconfirmed: mine.reduce((sum, s) => sum + s.fines_unconfirmed, 0) };
@@ -766,6 +793,11 @@ function viewLedger() {
           ${isAdmin() ? '<button class="btn btn-sm" data-act="open-ledger-add">내역 넣기</button>' : ''}</div>
         <ul class="rows">${quarterRows}</ul>
         <p class="card-foot">오른쪽 금액은 그 분기가 끝났을 때의 잔액입니다.</p>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">분기 시상자</h2></div>
+        <ul class="rows">${awardRows}</ul>
+        <p class="card-foot">분기 첫 몸무게와 마지막 몸무게를 견줘 감소율이 가장 큰 사람입니다. 이번 분기는 지금까지의 1위입니다.</p>
       </section>
       <section class="card">
         <div class="card-head"><h2 class="card-title">사람별 벌금</h2></div>
