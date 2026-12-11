@@ -1,7 +1,6 @@
 {
   "name": "포동포동",
   "short_name": "포동포동",
-  "description": "4명이 동의한 4사람의 동행",
   "lang": "ko",
   "start_url": "./",
   "scope": "./",
