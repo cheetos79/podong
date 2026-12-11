@@ -3,3 +3,9 @@ node_modules/
 smoke-state.json
 .DS_Store
 Thumbs.db
+
+# 안드로이드 서명 키와 설치 파일은 저장소에 넣지 않는다
+*.jks
+*.keystore
+*.p12
+*.apk

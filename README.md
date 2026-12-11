@@ -13,6 +13,7 @@
 - `supabase/functions/member-api`: 휴대폰 번호 뒷 4자리로 들어오기(틀린 입력이 쌓이면 잠시 막음)
 - `supabase/functions/proof-api`: 체중계 사진·걸음수 화면을 받아 보관하고 사진 속 숫자를 읽어 돌려줌
 - `supabase/migrations`: DB 구조와 접근 규칙
+- `android/`: 안드로이드 앱(사이트를 앱 안에 띄움). `android/build.mjs`로 설치 파일을 만든다
 - `tools/smoke.mjs`: 서버 연결 시험(시험용 회원 `zz_`로만 돌린다), `tools/sample-scale.jpg`: 시험용으로 그린 가짜 체중계 사진(70.5kg), `tools/make_icons.py`: 앱 아이콘 만들기, `tools/export-sample.mjs`: 가짜 자료로 엑셀 파일 만들어 보기
 
 ## 내 PC에서 보기
@@ -51,6 +52,25 @@ python -m http.server 8791 --bind 127.0.0.1
 - 숫자는 화면과 같은 기준으로 센다. "확인 필요"가 붙은 벌금은 금액과 잔액에 넣지 않고 빨간 글자로만 표시한다. 한 해나 한 분기만 내보내면 장부 첫 줄에 그 앞까지 쌓인 잔액을 적는다.
 - 파일은 서버에서 자료를 새로 받아 그 기기 안에서 만든다. 다른 곳으로 보내지 않는다. 회원 이름과 몸무게가 들어 있으니 저장소에 올리지 않는다.
 - 고친 뒤에는 `node tools/export-sample.mjs <폴더>`로 가짜 자료 파일 세 개를 만들어 엑셀에서 열어 본다.
+
+## 안드로이드 앱
+
+공개 사이트를 앱 안의 화면(WebView)으로 띄우는 작은 앱이다. 화면과 기능은 모두 사이트에 있어서, 사이트를 고치면 앱도 같이 바뀐다. 앱을 다시 만들어 나눠 줄 일은 앱 자체(아이콘, 사진 고르기, 파일 저장)를 고칠 때뿐이다.
+
+- 앱이 하는 일: 사진 고르기 창 열기(사진첩, 카메라), 엑셀 파일을 내려받기 폴더에 저장(`window.PodongApp.saveFile`), 뒤로 가기(열린 창 닫기 → 앞 화면 → 나가기), 인터넷이 없을 때 안내 화면
+- 권한은 인터넷 하나만 쓴다. 카메라로 찍은 사진은 앱의 임시 자리에만 두고 사진첩에 남기지 않는다
+- 포동포동 사이트가 아닌 주소는 앱 안에서 열지 않고 휴대폰의 브라우저로 넘긴다
+- 안드로이드 8.0 이상에서 깔린다. 엑셀 저장은 안드로이드 10 이상에서 된다
+
+만들기(Gradle 없이 JDK 17, 안드로이드 build-tools 35.0.0, platforms/android-35 만 쓴다):
+
+```
+JAVA_HOME=<JDK 폴더> ANDROID_SDK_ROOT=<SDK 폴더> PODONG_KEYSTORE=<서명 키.jks> PODONG_KEYSTORE_PASS=<비밀번호 파일> node android/build.mjs
+```
+
+- 만든 파일은 `android/build/podong-<판>.apk`. 새 판을 낼 때는 `android/AndroidManifest.xml`의 `versionCode`를 1 올리고 `versionName`을 바꾼다
+- 서명 키는 처음 한 번만 만들고 계속 같은 것을 쓴다(키가 바뀌면 깔려 있는 앱 위에 새 판이 깔리지 않는다). 서명 키, 비밀번호, 설치 파일은 저장소에 넣지 않는다
+- 아이콘 그림("포동" 두 줄 글자)은 `python tools/make_icons.py`가 `android/res/mipmap-*`에 만든다. PC에 Noto Sans KR 글꼴이 있어야 한다
 
 ## 서버 시험
 

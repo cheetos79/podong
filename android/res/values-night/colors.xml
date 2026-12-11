@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 사이트(css/app.css)의 어두운 화면 색과 맞춘다. -->
+<resources>
+    <color name="canvas">#000000</color>
+    <color name="card">#1B1C1F</color>
+    <color name="accent">#2FCB7A</color>
+    <bool name="light_bars">false</bool>
+</resources>

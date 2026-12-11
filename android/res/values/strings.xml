@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">포동포동</string>
+    <string name="pick_photo">사진 고르기</string>
+    <string name="offline_title">인터넷에 연결되지 않았습니다</string>
+    <string name="offline_body">연결을 확인한 뒤 다시 시도해 주세요.</string>
+    <string name="offline_retry">다시 시도</string>
+</resources>

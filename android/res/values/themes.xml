@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Base" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- 안드로이드 8.0: 아래 막대 단추 색을 바꿀 수 없어 아래 막대는 기본 색으로 둔다. -->
+    <style name="App" parent="Base">
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+</resources>

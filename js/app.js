@@ -49,6 +49,7 @@ const MESSAGES = {
   too_big: '사진이 너무 큽니다. 다른 사진으로 올려 주세요.',
   photo_busy: '사진을 읽는 중입니다. 잠시만 기다려 주세요.',
   need_photo: '체중계 사진을 먼저 올려 주세요.',
+  save_failed: '파일을 저장하지 못했습니다. 다시 해 주세요.',
   not_signed_in: '로그인이 풀렸습니다. 다시 들어와 주세요.',
   network: '연결에 문제가 있습니다. 잠시 뒤 다시 해 주세요.',
 };
@@ -1151,6 +1152,14 @@ function sheetExport() {
 
 // 만든 파일을 이 기기에 내려받게 한다.
 function saveFile(name, bytes, type) {
+  // 안드로이드 앱 안에서는 내려받기가 되지 않아, 앱에 파일을 넘겨 내려받기 폴더에 저장하게 한다.
+  const app = window.PodongApp;
+  if (app && typeof app.saveFile === 'function') {
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    if (!app.saveFile(name, type, btoa(text))) throw fail('save_failed');
+    return;
+  }
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   const link = document.createElement('a');
   link.href = url;

@@ -83,4 +83,50 @@ png(192, 0.62, True, True).save(OUT / "icon-192.png")
 png(512, 0.62, True, True).save(OUT / "icon-512.png")
 png(512, 0.50, False, False).convert("RGB").save(OUT / "icon-maskable-512.png")
 png(1024, 0.62, True, True).save(OUT / "logo-1024.png")
-print("ok", sorted(p.name for p in OUT.iterdir()))
+
+# 안드로이드 앱 아이콘. 짙은 녹색 바탕(android/res 의 seal 색) 위에 "포동 / 포동" 두 줄 글자를 올린다.
+# 글자는 Noto Sans KR(가장 굵게)로 그린다. 글꼴 파일은 저장소에 넣지 않고 PC 에 깔린 것을 쓴다.
+# 기기마다 아이콘을 둥글게 잘라 쓰므로 글자 묶음을 가운데 원(지름 66/108) 안에 둔다.
+import os
+from PIL import ImageFont
+
+FONT = next((f for f in [os.environ.get("PODONG_ICON_FONT", ""), "C:/Windows/Fonts/NotoSansKR-VF.ttf"]
+             if f and Path(f).is_file()), None)
+LINES = ["포동", "포동"]
+
+
+def word_mask(size, fit=66 / 108, em=400, tracking=-0.03, leading=1.13):
+    font = ImageFont.truetype(FONT, em)
+    try:
+        font.set_variation_by_axes([900])
+    except OSError:
+        pass
+    big = Image.new("L", (em * 4, em * 4), 0)
+    d = ImageDraw.Draw(big)
+    for row, line in enumerate(LINES):
+        x = em * 0.8
+        for ch in line:
+            d.text((x, em * 0.6 + row * em * leading), ch, font=font, fill=255)
+            x += font.getlength(ch) + em * tracking
+    ink = big.crop(big.getbbox())
+    scale = size * fit / (ink.width ** 2 + ink.height ** 2) ** 0.5
+    ink = ink.resize((round(ink.width * scale), round(ink.height * scale)), Image.LANCZOS)
+    mask = Image.new("L", (size, size), 0)
+    mask.paste(ink, ((size - ink.width) // 2, (size - ink.height) // 2))
+    return mask
+
+
+RES = OUT.parent / "android" / "res"
+if FONT:
+    for density, px in [("mdpi", 108), ("hdpi", 162), ("xhdpi", 216), ("xxhdpi", 324), ("xxxhdpi", 432)]:
+        folder = RES / f"mipmap-{density}"
+        folder.mkdir(parents=True, exist_ok=True)
+        mask = word_mask(px)
+        for name, color in [("ic_launcher_foreground", IVORY), ("ic_launcher_monochrome", "#FFFFFF")]:
+            layer = Image.new("RGBA", (px, px), color)
+            layer.putalpha(mask)
+            layer.save(folder / f"{name}.png")
+else:
+    print("Noto Sans KR 글꼴이 없어 안드로이드 아이콘은 건너뜀(PODONG_ICON_FONT 로 글꼴 파일을 알려 주면 만든다)")
+
+print("ok", sorted(p.name for p in OUT.iterdir()), sorted(p.name for p in RES.glob("mipmap-*")))
