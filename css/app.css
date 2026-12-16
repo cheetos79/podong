@@ -305,6 +305,12 @@ input[type="date"].input { min-width: 0; }
 /* ---------- 분석 ---------- */
 /* 그래프 색: 첫 기록보다 가벼움·받은 돈이 많음은 초록, 무거움·낸 돈이 많음·벌금은 붉은색. 밝은 화면과 어두운 화면에서 같은 색을 쓴다. */
 :root { --good: var(--m-green); --bad: var(--m-coral); }
+/* 볼 사람 고르기: 내려 보는 동안에도 위에 붙어 있다. */
+.who { position: sticky; top: 0; z-index: 9; display: flex; gap: 4px; margin: 0 -16px; padding: calc(8px + env(safe-area-inset-top)) 16px 12px; background: var(--canvas); overflow-x: auto; scrollbar-width: none; }
+.who::-webkit-scrollbar { display: none; }
+.who-btn { flex: 1 0 auto; min-width: 54px; min-height: 42px; padding: 8px 6px; border: 0; border-radius: 999px; background: var(--card); color: var(--sub); font-size: 14px; font-weight: 700; white-space: nowrap; }
+.who-btn[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.who-btn:focus-visible { outline-offset: -3px; }
 .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .kpi span { display: block; font-size: 13px; font-weight: 600; color: var(--sub); }
 .kpi b { display: block; margin-top: 2px; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; }
@@ -325,6 +331,7 @@ input[type="date"].input { min-width: 0; }
 .trend-item + .trend-item { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .trend-item .row { padding: 0 0 12px; }
 .trend-plot { position: relative; height: 112px; margin-right: 34px; border-radius: 8px; cursor: crosshair; touch-action: pan-y; }
+.solo .trend-plot { height: 220px; }
 .trend-plot:focus-visible { outline-offset: 6px; }
 .trend-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .trend-plot svg * { vector-effect: non-scaling-stroke; }
@@ -391,6 +398,9 @@ input[type="date"].input { min-width: 0; }
 .tbl th, .tbl td { padding: 8px 0 8px 8px; border-top: 1px solid var(--line); text-align: right; font-weight: 600; white-space: nowrap; }
 .tbl th:first-child { padding-left: 0; text-align: left; color: var(--sub); }
 .tbl thead th { border-top: 0; font-size: 12px; font-weight: 650; color: var(--sub); }
+.tbl th .badge { margin-left: 6px; }
+.tbl th .dot-check { margin-left: 5px; vertical-align: middle; }
+.tbl-log td:last-child { width: 1%; }
 .tbl td small { display: block; font-size: 11.5px; font-weight: 600; color: var(--sub); }
 .tbl tfoot th, .tbl tfoot td { font-weight: 800; color: var(--ink); }
 

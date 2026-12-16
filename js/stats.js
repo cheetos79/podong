@@ -33,6 +33,15 @@ function longestClean(rows) {
   return best;
 }
 
+// 벌금이 될 수 있었던 판정만 센다(분기 첫 측정, 총무 면제, 판정 대기, 확인이 필요한 벌금은 뺀다).
+function countVerdicts(rows) {
+  const v = { pass: 0, exempt_target: 0, exempt_steps: 0, fine: 0 };
+  for (const r of rows) {
+    if (r.verdict in v && !(r.verdict === 'fine' && r.needs_check)) v[r.verdict] += 1;
+  }
+  return { ...v, judged: v.pass + v.exempt_target + v.exempt_steps + v.fine };
+}
+
 // now: 오늘이 속한 분기. 아직 끝나지 않은 분기는 시상 횟수와 분기 비교에서 뺀다.
 export function buildStats({ members, results, summary, ledger, now, fineWon = 10000 }) {
   const sorted = [...results].sort((a, b) => (a.measured_on < b.measured_on ? -1 : a.measured_on > b.measured_on ? 1 : 0));
@@ -80,6 +89,23 @@ export function buildStats({ members, results, summary, ledger, now, fineWon = 1
     const fines = summary.filter((s) => s.member_id === m.id).reduce((sum, s) => sum + s.fines, 0);
     const prizes = ledger.filter((e) => e.kind === 'prize' && e.member_id === m.id);
     const prizeWon = -prizes.reduce((sum, e) => sum + e.delta_won, 0);
+    // 모임의 모든 분기를 같은 순서로 둔다. 그 분기에 잰 기록이 없으면 몸무게는 null이다.
+    const own = quarters.map((q) => {
+      const s = summary.find((x) => x.member_id === m.id && keyOf(x) === keyOf(q));
+      const has = !!s && s.first_kg != null;
+      const twice = has && s.weighed >= 2;
+      const count = s ? s.fines : 0;
+      return {
+        year: q.year, quarter: q.quarter, done: q.done,
+        first: has ? s.first_kg : null, last: has ? s.last_kg : null,
+        change: twice ? round2(s.last_kg - s.first_kg) : null,
+        rate: twice ? s.last_kg / s.first_kg - 1 : null,
+        won: !!q.winner && q.winner.id === m.id,
+        fines: count, finesWon: count * fineWon,
+        prizeWon: -prizes.filter((e) => keyOf(e) === keyOf(q)).reduce((sum, e) => sum + e.delta_won, 0),
+      };
+    });
+    const lost = own.filter((q) => q.done && q.rate != null && q.rate < 0);
     return {
       id: m.id, points, first, last, min, max,
       change: round2(last.kg - first.kg),
@@ -90,6 +116,11 @@ export function buildStats({ members, results, summary, ledger, now, fineWon = 1
       prizeCount: prizes.length, prizeWon,
       net: prizeWon - fines * fineWon,
       wins: wins[m.id] || 0,
+      unconfirmed: summary.filter((s) => s.member_id === m.id).reduce((sum, s) => sum + s.fines_unconfirmed, 0),
+      verdicts: countVerdicts(rows),
+      quarters: own,
+      bestQuarter: lost.length ? lost.reduce((a, b) => (b.rate < a.rate ? b : a)) : null,
+      rows,
     };
   }).filter(Boolean);
 
@@ -121,17 +152,14 @@ export function buildStats({ members, results, summary, ledger, now, fineWon = 1
   }
 
   /* ----- 판정 횟수와 달별 벌금 ----- */
-  // 벌금이 될 수 있었던 판정만 센다(분기 첫 측정, 총무 면제, 판정 대기, 확인이 필요한 벌금은 뺀다).
-  const verdicts = { pass: 0, exempt_target: 0, exempt_steps: 0, fine: 0 };
+  const verdicts = countVerdicts(sorted);
   const months = Array.from({ length: 12 }, (_, i) => ({ month: i + 1, fines: 0, judged: 0 }));
   for (const r of sorted) {
-    if (!(r.verdict in verdicts) || (r.verdict === 'fine' && r.needs_check)) continue;
-    verdicts[r.verdict] += 1;
+    if (!['pass', 'exempt_target', 'exempt_steps', 'fine'].includes(r.verdict) || (r.verdict === 'fine' && r.needs_check)) continue;
     const mo = months[Number(String(r.measured_on).slice(5, 7)) - 1];
     mo.judged += 1;
     if (r.verdict === 'fine') mo.fines += 1;
   }
-  verdicts.judged = verdicts.pass + verdicts.exempt_target + verdicts.exempt_steps + verdicts.fine;
 
   /* ----- 눈에 띄는 점 ----- */
   const pickMin = (list, value) => list.reduce((a, b) => (value(b) < value(a) ? b : a));
