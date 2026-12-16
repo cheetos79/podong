@@ -1,5 +1,6 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { createApi } from './api.js';
+import { buildStats, winnerOf } from './stats.js';
 
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet');
@@ -16,6 +17,10 @@ const state = {
   now: { year: 0, quarter: 0 },    // 오늘이 속한 분기(이번 주 기록)
   view: null,                      // 기록 탭에서 보고 있는 분기
   results: {},                     // '2026-4' → 그 분기 기록
+  all: null,                       // 모든 분기의 기록(분석 화면을 열 때 받아 온다)
+  allBusy: false,
+  allError: false,
+  stats: null,                     // 분석 화면의 계산 결과
   summary: [],
   ledger: [],
   restWeeks: [],
@@ -78,6 +83,7 @@ const ICON = {
   home: '<path d="M4 11.2 12 4.5l8 6.7V19a1 1 0 0 1-1 1h-4.2v-5.2H9.2V20H5a1 1 0 0 1-1-1z"/>',
   log: '<path d="M5 20v-8M12 20V5M19 20v-5"/>',
   ledger: '<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10.5h18M15.5 15h2"/>',
+  stats: '<path d="M3.5 17.5 9 11l4 3.5L20.5 6M15.5 6h5v5"/>',
   admin: '<circle cx="9" cy="8" r="3.4"/><path d="M2.6 19.6c0-3.2 2.9-5.6 6.4-5.6s6.4 2.4 6.4 5.6M16 4.9a3.4 3.4 0 0 1 0 6.2M18.2 14.4c1.9.8 3.2 2.7 3.2 5.2"/>',
   me: '<circle cx="12" cy="8" r="3.8"/><path d="M4.4 20c0-3.5 3.4-6.2 7.6-6.2s7.6 2.7 7.6 6.2"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
@@ -221,16 +227,9 @@ function ledgerModel() {
   return { quarters, balance, fines: total('fines'), unconfirmed: total('unconfirmed'), pending: total('pending') };
 }
 
-// 분기 시상자: 분기 첫 몸무게와 마지막 몸무게를 견줘 감소율이 가장 큰 사람.
-// 두 번 이상 잰 사람이 둘 이상이고, 실제로 줄었을 때만 정한다. 이번 분기는 지금까지의 1위다.
-function quarterWinner(p) {
-  const rated = state.summary
-    .filter((s) => keyOf(s) === keyOf(p) && s.first_kg != null && s.weighed >= 2)
-    .map((s) => ({ id: s.member_id, rate: s.last_kg / s.first_kg - 1, first: s.first_kg, last: s.last_kg }));
-  if (rated.length < 2) return null;
-  const best = rated.reduce((a, b) => (b.rate < a.rate ? b : a));
-  return best.rate < 0 ? best : null;
-}
+// 분기 시상자: 분기 첫 몸무게와 마지막 몸무게를 견줘 감소율이 가장 큰 사람(계산은 stats.js).
+// 이번 분기는 지금까지의 1위다.
+const quarterWinner = (p) => winnerOf(state.summary, p);
 
 /* ---------- 사진(체중계, 걸음수 화면) ---------- */
 // 이 날부터는 본인이 넣는 기록에 체중계 사진이 있어야 한다. 그 전에는 사진 없이도 저장된다.
@@ -889,16 +888,321 @@ function viewMe() {
     </div>`;
 }
 
+/* ---------- 화면: 분석 ---------- */
+const ymd = (s) => { const d = parseISO(s); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
+const fix1 = (n) => { const t = n.toFixed(1); return t === '-0.0' ? '0.0' : t; };
+const signed1 = (n) => `${n > 0 ? '+' : ''}${fix1(n)}`;
+const pct = (x) => `${(x * 100).toFixed(1)}%`;
+const manwon = (n) => (n !== 0 && n % 10000 === 0 ? `${(Math.abs(n) / 10000).toLocaleString('ko-KR')}만원` : won(n));
+const flowWon = (n) => (n === 0 ? won(0) : signedWon(n));
+const flowMan = (n) => `${n === 0 ? '' : n < 0 ? '-' : '+'}${manwon(n)}`;
+
+// 분석 화면은 모든 분기의 기록이 있어야 해서, 처음 열 때 한 번 받아 온다.
+let allTurn = 0;
+function loadAll() {
+  if (state.all || state.allBusy || state.allError) return;
+  state.allBusy = true;
+  const turn = ++allTurn;
+  state.api.listAllResults()
+    .then((rows) => { if (turn === allTurn) { state.all = rows; state.stats = null; } })
+    .catch(() => { if (turn === allTurn) state.allError = true; })
+    .finally(() => {
+      if (turn !== allTurn) return;
+      state.allBusy = false;
+      if (state.route === 'stats') render();
+    });
+}
+
+function statsModel() {
+  if (!state.stats) {
+    state.stats = buildStats({
+      members: state.members, results: state.all, summary: state.summary, ledger: state.ledger,
+      now: state.now, fineWon: FINE_WON,
+    });
+  }
+  return state.stats;
+}
+
+function cardGroup(model) {
+  const k = model.money;
+  return `<section class="card">
+    <div class="card-head"><h2 class="card-title">모임 전체 몸무게</h2><span class="chip chip-plain">첫 기록과 견줌</span></div>
+    <div class="next-main"><span class="next-num">${signed1(model.group.change)}</span><span class="next-unit">kg</span></div>
+    <p class="next-date">${model.people.length}명의 첫 기록과 최근 기록을 견줘 더한 값입니다.</p>
+    <div class="kpis">
+      <div class="kpi"><span>총 벌금</span><b>${manwon(k.finesWon)}</b></div>
+      <div class="kpi"><span>총 시상금</span><b>${manwon(k.prizeWon)}</b></div>
+      <div class="kpi"><span>수익</span><b>${flowMan(k.profit)}</b></div>
+    </div>
+    ${k.unconfirmed ? `<p class="ledger-note">확인이 필요한 벌금 ${k.unconfirmed}회는 넣지 않았습니다.</p>` : ''}
+  </section>`;
+}
+
+function cardFacts(model) {
+  const f = model.facts;
+  const v = model.verdicts;
+  const who = (id) => `${esc(nameOf(id))}님`;
+  const lines = [];
+  if (f.topLoss) lines.push(`${who(f.topLoss.id)}이 첫 기록보다 <b>${fix1(Math.abs(f.topLoss.kg))}kg</b>(${pct(Math.abs(f.topLoss.rate))}) 줄여 가장 많이 줄였습니다.`);
+  if (f.recentTop) lines.push(`최근 12주로 보면 ${who(f.recentTop.id)}이 <b>${fix1(Math.abs(f.recentTop.kg))}kg</b> 줄여 가장 많이 줄였습니다.`);
+  if (f.mostWins) lines.push(`${f.mostWins.ids.map(who).join(', ')}이 분기 시상자에 <b>${f.mostWins.count}번</b> 올라 가장 많았습니다.`);
+  if (f.clean) lines.push(`${who(f.clean.id)}은 <b>${f.clean.weeks}번 연속</b>으로 벌금 없이 지나간 적이 있습니다(${ymd(f.clean.from)} ~ ${ymd(f.clean.to)}).`);
+  if (f.worst) lines.push(`벌금은 ${quarterText(f.worst)}에 <b>${f.worst.fines}회</b>로 가장 많았고, ${quarterText(f.best)}에 ${f.best.fines}회로 가장 적었습니다.`);
+  const spared = v.exempt_target + v.exempt_steps;
+  if (spared) lines.push(`목표 면제 ${v.exempt_target}번, 걸음수 면제 ${v.exempt_steps}번으로 벌금 <b>${won(spared * FINE_WON)}</b>을 피했습니다.`);
+  if (!lines.length) return '';
+  return `<section class="card">
+    <div class="card-head"><h2 class="card-title">눈에 띄는 점</h2></div>
+    <ul class="facts">${lines.map((t) => `<li>${t}</li>`).join('')}</ul>
+  </section>`;
+}
+
+// 사람마다 그래프를 따로 그리되, 가로(기간)와 세로(1kg의 높이)는 모두 같게 맞춘다.
+let trendPoints = {};
+function trendFrame(people) {
+  const day0 = Math.min(...people.map((p) => p.first.day));
+  const day1 = Math.max(...people.map((p) => p.last.day));
+  const days = Math.max(1, day1 - day0);
+  const span = Math.max(4, ...people.map((p) => (p.max.kg - p.min.kg) * 1.15));
+  const step = [1, 2, 5, 10, 20, 50].find((s) => span / s <= 3.2) || 50;
+  const years = [];
+  for (let y = new Date(day0 * 864e5).getUTCFullYear(); y <= new Date(day1 * 864e5).getUTCFullYear(); y += 1) {
+    const d = Math.max(day0, Math.round(Date.UTC(y, 0, 1) / 864e5));
+    years.push({ year: y, x: (d - day0) / days });
+  }
+  return { day0, days, span, step, years };
+}
+
+function trendPanel(p, frame, index) {
+  const m = byId(p.id);
+  const hi = (p.min.kg + p.max.kg) / 2 + frame.span / 2;
+  const Y = (kg) => (hi - kg) / frame.span;
+  const pts = p.points.map((q) => ({ x: (q.day - frame.day0) / frame.days, y: Y(q.kg), kg: q.kg, date: q.date }));
+  trendPoints[p.id] = pts;
+  const n = (v) => (v * 100).toFixed(2);
+  const line = pts.map((q) => `${n(q.x)},${n(q.y)}`).join(' ');
+  const base = Y(p.first.kg);
+  const last = pts[pts.length - 1];
+  const low = pts.find((q) => q.date === p.min.date);
+  const area = `${line} ${n(last.x)},${n(base)} ${n(pts[0].x)},${n(base)}`;
+  const ticks = [];
+  for (let kg = Math.ceil((hi - frame.span) / frame.step) * frame.step; kg < hi; kg += frame.step) {
+    if (Y(kg) > 0.06 && Y(kg) < 0.94) ticks.push({ kg, y: Y(kg) });
+  }
+  // '시작' 글자는 선을 가리지 않는 쪽에 둔다. 처음 몇 주가 시작보다 무거웠으면 점선 아래에.
+  const early = pts.slice(1, 9);
+  const heavier = early.length > 0 && early.reduce((sum, q) => sum + q.y, 0) / early.length < base;
+  const below = base < 0.16 || (heavier && base < 0.84);
+  const now = m.status === 'active' ? '지금' : '마지막';
+  const label = `${m.name}님 몸무게 흐름. 시작 ${kgText(p.first.kg)}kg, ${now} ${kgText(p.last.kg)}kg, 가장 낮았던 때 ${kgText(p.min.kg)}kg.`;
+  const notes = [
+    low === last ? '<span>지금이 가장 낮은 몸무게입니다</span>'
+      : `<span><i class="key-low"></i>가장 낮았던 때 ${kgText(p.min.kg)}kg (${ymd(p.min.date)})</span>`,
+    p.recent ? `<span>최근 12주 ${signed1(p.recent.kg)}kg</span>` : '',
+  ].join('');
+  return `<div class="trend-item">
+    <div class="row">${avatar(m)}
+      <span class="row-main"><span class="row-name">${esc(m.name)}</span>
+        <span class="row-meta">시작 ${kgText(p.first.kg)}kg, ${now} ${kgText(p.last.kg)}kg</span></span>
+      <span class="delta"><b>${signed1(p.change)}kg</b><small>${p.rate > 0 ? '+' : ''}${pct(p.rate)}</small></span>
+    </div>
+    <div class="trend">
+      <div class="trend-plot" data-member="${esc(p.id)}" tabindex="0" role="img" aria-label="${esc(label)}">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <clipPath id="trend-up-${index}"><rect x="0" y="0" width="100" height="${n(base)}"/></clipPath>
+            <clipPath id="trend-down-${index}"><rect x="0" y="${n(base)}" width="100" height="${n(1 - base)}"/></clipPath>
+          </defs>
+          ${frame.years.slice(1).map((y) => `<line class="trend-grid" x1="${n(y.x)}" x2="${n(y.x)}" y1="0" y2="100"/>`).join('')}
+          ${ticks.map((t) => `<line class="trend-grid" x1="0" x2="100" y1="${n(t.y)}" y2="${n(t.y)}"/>`).join('')}
+          <polygon class="trend-up" points="${area}" clip-path="url(#trend-up-${index})"/>
+          <polygon class="trend-down" points="${area}" clip-path="url(#trend-down-${index})"/>
+          <line class="trend-base" x1="0" x2="100" y1="${n(base)}" y2="${n(base)}"/>
+          <polyline class="trend-line" points="${line}"/>
+        </svg>
+        ${ticks.map((t) => `<span class="trend-tick" style="top:${n(t.y)}%">${t.kg}</span>`).join('')}
+        <span class="trend-start${below ? ' below' : ''}" style="top:${n(base)}%">시작</span>
+        ${low === last ? '' : `<i class="trend-dot low" style="left:${n(low.x)}%;top:${n(low.y)}%"></i>`}
+        <i class="trend-dot" style="left:${n(last.x)}%;top:${n(last.y)}%"></i>
+        <i class="trend-cross" hidden></i><i class="trend-dot trend-pick" hidden></i>
+      </div>
+      <div class="trend-x" aria-hidden="true">${frame.years.filter((y) => y.x < 0.93).map((y) => `<span style="left:${n(y.x)}%">${y.year}</span>`).join('')}</div>
+    </div>
+    <p class="trend-note">${notes}</p>
+  </div>`;
+}
+
+function cardTrends(model) {
+  const frame = trendFrame(model.people);
+  trendPoints = {};
+  const cols = model.people.map((p) => byId(p.id));
+  const rows = [...model.quarters].reverse().map((q) => {
+    const found = model.people.map((p) => state.summary.find((s) => keyOf(s) === keyOf(q) && s.member_id === p.id && s.last_kg != null));
+    if (!found.some(Boolean)) return '';
+    const cells = found.map((s) => {
+      if (!s) return '<td>-</td>';
+      const rate = s.weighed >= 2 ? s.last_kg / s.first_kg - 1 : null;
+      return `<td>${kgText(s.last_kg)}${rate == null ? '' : `<small>${rate > 0 ? '+' : ''}${pct(rate)}</small>`}</td>`;
+    }).join('');
+    return `<tr><th scope="row">${String(q.year).slice(2)}년 ${q.quarter}분기</th>${cells}</tr>`;
+  }).join('');
+  return `<section class="card">
+    <div class="card-head"><h2 class="card-title">사람별 몸무게 흐름</h2><span class="badge">${ymd(model.span.from)} ~ ${ymd(model.span.to)}</span></div>
+    <p class="keys"><span><i class="key-up"></i>첫 기록보다 무거움</span><span><i class="key-down"></i>가벼움</span><span><i class="key-base"></i>첫 기록</span></p>
+    ${model.people.map((p, i) => trendPanel(p, frame, i)).join('')}
+    <p class="card-foot">그래프를 짚으면 그날 몸무게가 나옵니다. 세로 눈금 한 칸의 크기는 모든 그래프가 같습니다.</p>
+    <details class="more">
+      <summary>${icon('chevron')}분기별 숫자로 보기</summary>
+      <p class="card-note">분기 마지막 몸무게(kg)와, 그 분기 첫 몸무게와 견준 변화입니다.</p>
+      <div class="log-wrap"><table class="tbl">
+        <thead><tr><th scope="col">분기</th>${cols.map((m) => `<th scope="col">${esc(m.name)}</th>`).join('')}</tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+function cardMoney(model) {
+  const k = model.money;
+  const line = (name, meta, amount, cls = '') => `<li><div class="row${cls}">
+      <span class="row-main"><span class="row-name">${name}</span>${meta ? `<span class="row-meta">${meta}</span>` : ''}</span>
+      <span class="amt">${amount}</span></div></li>`;
+  const rows = [
+    line('벌금', `${k.fines}회`, flowWon(k.finesWon)),
+    line('시상금', `${k.prizeCount}건`, flowWon(-k.prizeWon)),
+    line('수익', '벌금에서 시상금을 뺀 금액', flowWon(k.profit), ' row-sum'),
+    k.expenseCount ? line('그 밖 지출', `${k.expenseCount}건`, flowWon(-k.expenseWon)) : '',
+    k.openingWon ? line('넘어온 돈', '이 기록보다 앞서 모아 둔 돈', flowWon(k.openingWon)) : '',
+    k.adjustWon ? line('조정', '', flowWon(k.adjustWon)) : '',
+    line('지금 잔액', '', `${k.balance < 0 ? '-' : ''}${won(k.balance)}`, ' row-sum'),
+  ].join('');
+  const years = model.years.map((y) => `<tr><th scope="row">${y.year}년</th>
+      <td>${manwon(y.finesWon)}</td><td>${manwon(y.prizeWon)}</td><td>${manwon(y.expenseWon)}</td>
+      <td>${flowMan(y.finesWon - y.prizeWon)}</td></tr>`).join('');
+  return `<section class="card">
+    <div class="card-head"><h2 class="card-title">돈의 흐름</h2></div>
+    <ul class="rows">${rows}</ul>
+    <details class="more">
+      <summary>${icon('chevron')}해마다 보기</summary>
+      <div class="log-wrap"><table class="tbl">
+        <thead><tr><th scope="col">해</th><th scope="col">벌금</th><th scope="col">시상금</th><th scope="col">그 밖 지출</th><th scope="col">수익</th></tr></thead>
+        <tbody>${years}</tbody>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+function cardNet(model) {
+  const scale = Math.max(1, ...model.people.map((p) => Math.abs(p.net)));
+  const rows = model.people.map((p) => {
+    const m = byId(p.id);
+    const bar = p.net === 0 ? '' : `<i class="${p.net > 0 ? 'plus' : 'minus'}" style="width:${(Math.abs(p.net) / scale * 50).toFixed(2)}%"></i>`;
+    return `<li><div class="net">
+      <div class="row">${avatar(m, 'sm')}
+        <span class="row-main"><span class="row-name">${esc(m.name)}</span>
+          <span class="row-meta">시상금 ${manwon(p.prizeWon)}, 벌금 ${manwon(p.finesWon)}</span></span>
+        <span class="amt">${flowWon(p.net)}</span></div>
+      <div class="net-bar" aria-hidden="true">${bar}</div>
+    </div></li>`;
+  }).join('');
+  return `<section class="card">
+    <div class="card-head"><h2 class="card-title">사람별 손익</h2></div>
+    <p class="net-axis" aria-hidden="true"><span>낸 돈이 더 많음</span><span>받은 돈이 더 많음</span></p>
+    <ul class="rows">${rows}</ul>
+    <p class="card-foot">받은 시상금에서 낸 벌금을 뺀 금액입니다. 함께 쓴 지출은 넣지 않았습니다.</p>
+  </section>`;
+}
+
+function cardFines(model) {
+  const list = model.quarters;
+  const v = model.verdicts;
+  const f = model.facts;
+  const max = Math.max(1, ...list.map((q) => q.fines));
+  const step = [1, 2, 5, 10, 20, 50, 100].find((s) => max / s <= 3.2) || 100;
+  const top = Math.ceil(max / step) * step;
+  const peak = list.reduce((a, b) => (b.fines > a.fines ? b : a));
+  const years = [...new Set(list.map((q) => q.year))].map((year) => list.filter((q) => q.year === year));
+  const col = (q) => {
+    const h = (q.fines / top * 100).toFixed(2);
+    return `<button type="button" class="fcol${q.done ? '' : ' now'}" data-tip="${q.fines}회"
+      data-sub="${quarterText(q)} 벌금 ${won(q.finesWon)}${q.done ? '' : ', 진행 중'}"
+      aria-label="${quarterText(q)} 벌금 ${q.fines}회, ${won(q.finesWon)}${q.done ? '' : ', 진행 중'}">
+      <i style="height:${h}%"></i>${q === peak && q.fines ? `<em style="bottom:calc(${h}% + 4px)">${q.fines}</em>` : ''}</button>`;
+  };
+  const grid = [];
+  for (let n = 0; n <= top; n += step) grid.push(`<div class="fines-grid" style="bottom:${(n / top * 100).toFixed(2)}%"><span>${n}${n === top ? '회' : ''}</span></div>`);
+  const notes = [
+    v.judged ? `벌금 여부를 가린 ${v.judged}번 가운데 ${v.fine}번(${pct(v.fine / v.judged)})이 벌금이었습니다.` : '',
+    f.monthHigh ? `달로 보면 ${f.monthHigh.month}월에 벌금이 가장 잦았고(${pct(f.monthHigh.rate)}), ${f.monthLow.month}월에 가장 드물었습니다(${pct(f.monthLow.rate)}).` : '',
+    list.some((q) => !q.done) ? '흐리게 그린 막대는 아직 끝나지 않은 이번 분기입니다.' : '',
+  ].filter(Boolean);
+  const total = (field) => list.reduce((sum, q) => sum + q[field], 0);
+  return `<section class="card">
+    <div class="card-head"><h2 class="card-title">분기별 벌금</h2><span class="badge">횟수</span></div>
+    <div class="fines">
+      <div class="fines-plot">${grid.join('')}
+        <div class="fines-bars">${years.map((qs) => `<div class="fy" style="--n:${qs.length}">${qs.map(col).join('')}</div>`).join('')}</div>
+      </div>
+      <div class="fines-x" aria-hidden="true">${years.map((qs) => `<div class="fx" style="--n:${qs.length}">
+        <div class="fx-q">${qs.map((q) => `<span>${q.quarter}</span>`).join('')}</div><b>${qs[0].year}</b></div>`).join('')}</div>
+    </div>
+    ${notes.map((t) => `<p class="card-foot">${t}</p>`).join('')}
+    <details class="more">
+      <summary>${icon('chevron')}표로 보기</summary>
+      <div class="log-wrap"><table class="tbl">
+        <thead><tr><th scope="col">분기</th><th scope="col">벌금</th><th scope="col">금액</th><th scope="col">시상금</th></tr></thead>
+        <tbody>${[...list].reverse().map((q) => `<tr><th scope="row">${String(q.year).slice(2)}년 ${q.quarter}분기</th>
+          <td>${q.fines}회</td><td>${manwon(q.finesWon)}</td><td>${manwon(q.prizeWon)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th scope="row">합계</th><td>${total('fines')}회</td><td>${manwon(total('finesWon'))}</td><td>${manwon(total('prizeWon'))}</td></tr></tfoot>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+function viewStats() {
+  const head = (sub) => `<header class="page-head">
+      <h1 class="page-title">분석</h1>
+      <p class="page-sub">${sub}</p>
+    </header>`;
+  if (state.allError) {
+    return `${head('기록을 불러오지 못했습니다.')}
+      <div class="stack"><section class="card">
+        <p class="card-note">연결에 문제가 있습니다. 잠시 뒤 다시 해 주세요.</p>
+        <div class="btn-row"><button class="btn" data-act="stats-retry">다시 불러오기</button></div>
+      </section></div>`;
+  }
+  if (!state.all) {
+    loadAll();
+    return `${head('처음부터 지금까지의 기록을 모으고 있습니다.')}
+      <div class="stack"><section class="card"><p class="card-note">기록을 불러오는 중입니다.</p></section></div>`;
+  }
+  const model = statsModel();
+  if (!model.people.length) {
+    return `${head('아직 살펴볼 기록이 없습니다.')}
+      <div class="stack"><section class="card"><p class="card-note">몸무게를 두 번 이상 재면 여기에 흐름이 나옵니다.</p></section></div>`;
+  }
+  return `${head(`${ymd(model.span.from)}부터 ${ymd(model.span.to)}까지, 몸무게를 잰 ${model.span.weeks}주의 기록입니다.`)}
+    <div class="stack">
+      ${cardGroup(model)}
+      ${cardFacts(model)}
+      ${cardTrends(model)}
+      ${cardMoney(model)}
+      ${cardNet(model)}
+      ${cardFines(model)}
+    </div>`;
+}
+
 function viewShell() {
   const tabs = [
     { id: 'home', label: '홈', icon: 'home' },
     { id: 'log', label: '기록', icon: 'log' },
     { id: 'ledger', label: '장부', icon: 'ledger' },
+    { id: 'stats', label: '분석', icon: 'stats' },
     ...(isAdmin() ? [{ id: 'admin', label: '관리', icon: 'admin' }] : []),
     { id: 'me', label: '내 정보', icon: 'me' },
   ];
   const route = tabs.some((t) => t.id === state.route) ? state.route : 'home';
-  const body = { home: viewHome, log: viewLog, ledger: viewLedger, admin: viewAdmin, me: viewMe }[route]();
+  const body = { home: viewHome, log: viewLog, ledger: viewLedger, stats: viewStats, admin: viewAdmin, me: viewMe }[route]();
   return `<div class="shell">
     <main class="page">${body}</main>
     <nav class="tabbar" aria-label="메뉴">
@@ -914,6 +1218,8 @@ function render() {
   else if (!state.me) html = viewAuth();
   else if (state.me.status !== 'active') html = viewGate();
   else html = viewShell();
+  clearTrend();
+  hideTip();
   $app.innerHTML = html;
   const first = $app.querySelector('[autofocus]');
   if (first) first.focus();
@@ -1218,6 +1524,8 @@ async function refresh() {
     }
     const active = !!state.me && state.me.status === 'active';
     state.results = {};
+    allTurn += 1;
+    Object.assign(state, { all: null, allBusy: false, allError: false, stats: null });
     if (active) {
       state.now = quarterOf(today());
       if (!state.view) state.view = { ...state.now };
@@ -1400,6 +1708,7 @@ const ACTIONS = {
   'open-rest': () => sheetRest(),
   'open-export': () => sheetExport(),
   'open-quarter': (el) => sheetQuarter({ year: Number(el.dataset.year), quarter: Number(el.dataset.quarter) }),
+  'stats-retry': () => { state.allError = false; render(); },
 
   'quarter-move': async (el) => {
     const list = quarterList();
@@ -1537,6 +1846,118 @@ document.addEventListener('change', (ev) => {
   else if (el.matches('.qpick [data-pick]')) pickQuarter(el);
   else if (el.matches('form[data-form="record"] [name="date"], form[data-form="record"] [name="member"]')) syncShots(el.form);
 });
+
+/* ---------- 분석: 그래프를 짚었을 때 ---------- */
+// 값은 표와 글에도 있으므로, 짚어서 보는 말풍선은 화면 읽기 도구에는 읽히지 않게 둔다.
+const $tip = document.createElement('div');
+$tip.className = 'tip';
+$tip.setAttribute('aria-hidden', 'true');
+document.body.append($tip);
+
+function showTip(x, y, value, label) {
+  const strong = document.createElement('b');
+  strong.textContent = value;
+  $tip.replaceChildren(strong, document.createTextNode(label));
+  $tip.classList.add('show');
+  const left = Math.min(Math.max(8, x - $tip.offsetWidth / 2), window.innerWidth - $tip.offsetWidth - 8);
+  const top = y - $tip.offsetHeight - 10 < 8 ? y + 14 : y - $tip.offsetHeight - 10;
+  $tip.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+}
+function hideTip() {
+  $tip.classList.remove('show');
+}
+
+// 몸무게 그래프: 짚은 자리에서 가장 가까운 날을 골라 세로선과 값을 보여 준다.
+let pickedPlot = null;
+function pickTrend(plot, index) {
+  const pts = trendPoints[plot.dataset.member];
+  if (!pts || !pts.length) return;
+  if (pickedPlot && pickedPlot !== plot) clearTrend();
+  const i = Math.max(0, Math.min(pts.length - 1, index));
+  const p = pts[i];
+  const cross = plot.querySelector('.trend-cross');
+  const dot = plot.querySelector('.trend-pick');
+  cross.style.left = `${p.x * 100}%`;
+  dot.style.left = `${p.x * 100}%`;
+  dot.style.top = `${p.y * 100}%`;
+  cross.hidden = false;
+  dot.hidden = false;
+  plot.dataset.index = i;
+  pickedPlot = plot;
+  const box = plot.getBoundingClientRect();
+  showTip(box.left + p.x * box.width, box.top, `${kgText(p.kg)}kg`, ymd(p.date));
+}
+function clearTrend() {
+  if (!pickedPlot) return;
+  pickedPlot.querySelector('.trend-cross').hidden = true;
+  pickedPlot.querySelector('.trend-pick').hidden = true;
+  pickedPlot = null;
+  hideTip();
+}
+function pickTrendAt(plot, clientX) {
+  const pts = trendPoints[plot.dataset.member];
+  if (!pts || !pts.length) return;
+  const box = plot.getBoundingClientRect();
+  const x = (clientX - box.left) / box.width;
+  let near = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    if (Math.abs(pts[i].x - x) < Math.abs(pts[near].x - x)) near = i;
+  }
+  pickTrend(plot, near);
+}
+
+const chartPart = (ev, selector) => (ev.target instanceof Element ? ev.target.closest(selector) : null);
+const tipForColumn = (col) => {
+  const box = col.querySelector('i').getBoundingClientRect();
+  showTip(box.left + box.width / 2, box.top, col.dataset.tip, col.dataset.sub);
+};
+
+document.addEventListener('pointermove', (ev) => {
+  const plot = chartPart(ev, '.trend-plot');
+  if (plot) pickTrendAt(plot, ev.clientX);
+  else if (pickedPlot && ev.pointerType === 'mouse') clearTrend();
+});
+document.addEventListener('pointerdown', (ev) => {
+  const plot = chartPart(ev, '.trend-plot');
+  if (plot) pickTrendAt(plot, ev.clientX);
+  else clearTrend();
+  if (!plot && !chartPart(ev, '.fcol')) hideTip();
+});
+document.addEventListener('pointerover', (ev) => {
+  const col = chartPart(ev, '.fcol');
+  if (col) tipForColumn(col);
+});
+document.addEventListener('pointerout', (ev) => {
+  const col = chartPart(ev, '.fcol');
+  if (col && ev.pointerType === 'mouse' && !(ev.relatedTarget instanceof Node && col.contains(ev.relatedTarget))) hideTip();
+});
+document.addEventListener('focusin', (ev) => {
+  const col = chartPart(ev, '.fcol');
+  if (col) return tipForColumn(col);
+  const plot = chartPart(ev, '.trend-plot');
+  if (plot && pickedPlot !== plot) pickTrend(plot, Number(plot.dataset.index ?? Infinity));
+  return undefined;
+});
+document.addEventListener('focusout', (ev) => {
+  if (chartPart(ev, '.fcol')) hideTip();
+  else if (chartPart(ev, '.trend-plot')) clearTrend();
+});
+// 글쇠로도 그래프를 따라갈 수 있게 한다.
+document.addEventListener('keydown', (ev) => {
+  const plot = chartPart(ev, '.trend-plot');
+  if (!plot) return;
+  const pts = trendPoints[plot.dataset.member] || [];
+  const at = Number(plot.dataset.index ?? pts.length - 1);
+  const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: pts.length - 1 }[ev.key];
+  if (to === undefined) return;
+  ev.preventDefault();
+  pickTrend(plot, to);
+});
+// 화면이 움직이면 말풍선이 짚은 자리를 따라가게 한다.
+window.addEventListener('scroll', () => {
+  if (pickedPlot) pickTrend(pickedPlot, Number(pickedPlot.dataset.index));
+  else hideTip();
+}, { passive: true });
 
 function syncRoute() {
   state.route = (location.hash || '#home').slice(1);

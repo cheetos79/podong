@@ -302,6 +302,98 @@ input[type="date"].input { min-width: 0; }
 .ledger-note { margin-top: 10px; padding: 10px 14px; border-radius: 14px; background: var(--amber-soft); color: var(--amber-ink); font-size: 13.5px; font-weight: 650; }
 .ledger-note + .ledger-note { margin-top: 6px; }
 
+/* ---------- 분석 ---------- */
+/* 그래프 색: 첫 기록보다 가벼움·받은 돈이 많음은 초록, 무거움·낸 돈이 많음·벌금은 붉은색. 밝은 화면과 어두운 화면에서 같은 색을 쓴다. */
+:root { --good: var(--m-green); --bad: var(--m-coral); }
+.kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.kpi span { display: block; font-size: 13px; font-weight: 600; color: var(--sub); }
+.kpi b { display: block; margin-top: 2px; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; }
+.facts { list-style: none; margin: 0; padding: 0; }
+.facts li { padding: 11px 0; font-size: 15px; line-height: 1.55; }
+.facts li:first-child { padding-top: 2px; }
+.facts li:last-child { padding-bottom: 2px; }
+.facts li + li { border-top: 1px solid var(--line); }
+.facts b { font-weight: 800; }
+
+.keys { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 14px; font-size: 12.5px; font-weight: 600; color: var(--sub); }
+.keys span { display: inline-flex; align-items: center; gap: 6px; }
+.key-up, .key-down { width: 12px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--bad) 30%, var(--card)); }
+.key-down { background: color-mix(in srgb, var(--good) 30%, var(--card)); }
+.key-base { width: 16px; border-top: 1.5px dashed var(--sub); }
+.key-low { display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--ink); }
+
+.trend-item + .trend-item { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.trend-item .row { padding: 0 0 12px; }
+.trend-plot { position: relative; height: 112px; margin-right: 34px; border-radius: 8px; cursor: crosshair; touch-action: pan-y; }
+.trend-plot:focus-visible { outline-offset: 6px; }
+.trend-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.trend-plot svg * { vector-effect: non-scaling-stroke; }
+.trend-grid { stroke: var(--line); stroke-width: 1; }
+.trend-base { stroke: var(--sub); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.trend-line { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend-up { fill: var(--bad); opacity: .16; }
+.trend-down { fill: var(--good); opacity: .16; }
+.trend-tick { position: absolute; left: 100%; margin-left: 8px; translate: 0 -50%; font-size: 11px; font-weight: 600; color: var(--faint); }
+.trend-start { position: absolute; left: 0; translate: 0 calc(-100% - 3px); padding-right: 4px; border-radius: 4px; background: var(--card); font-size: 11px; font-weight: 650; line-height: 1.3; color: var(--sub); pointer-events: none; }
+.trend-start.below { translate: 0 3px; }
+.trend-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--card); pointer-events: none; }
+.trend-dot.low { background: var(--card); box-shadow: inset 0 0 0 2px var(--ink), 0 0 0 2px var(--card); }
+.trend-pick { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+.trend-cross { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -.5px; background: var(--faint); pointer-events: none; }
+.trend-x { position: relative; height: 16px; margin: 6px 34px 0 0; font-size: 11px; font-weight: 600; color: var(--faint); }
+.trend-x span { position: absolute; top: 0; padding-left: 4px; }
+.trend-x span:first-child { padding-left: 0; }
+.trend-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin-top: 6px; font-size: 13px; color: var(--sub); }
+.trend-note span { display: inline-flex; align-items: center; }
+
+.tip { position: fixed; left: 0; top: 0; z-index: 40; padding: 7px 11px; border-radius: 12px; background: var(--ink); color: var(--on-ink); font-size: 12.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.tip.show { opacity: 1; }
+.tip b { display: block; font-size: 15px; font-weight: 800; }
+
+.row-sum .row-name, .row-sum .amt { font-size: 17px; font-weight: 800; letter-spacing: -0.01em; }
+.net { padding: 12px 0; }
+.rows > li:first-child .net { padding-top: 4px; }
+.rows > li:last-child .net { padding-bottom: 4px; }
+.rows > li .net .row { padding: 0; }
+.net-axis { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 12px; font-weight: 600; color: var(--faint); }
+.net-bar { position: relative; height: 10px; margin-top: 10px; }
+.net-bar::before { content: ''; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 1px; margin-left: -.5px; background: var(--faint); }
+.net-bar i { position: absolute; top: 0; bottom: 0; }
+.net-bar .plus { left: 50%; border-radius: 0 4px 4px 0; background: var(--good); }
+.net-bar .minus { right: 50%; border-radius: 4px 0 0 4px; background: var(--bad); }
+
+.fines { margin-top: 26px; }
+.fines-plot { position: relative; height: 120px; margin-right: 34px; }
+.fines-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+.fines-grid span { position: absolute; left: 100%; top: 0; margin-left: 8px; translate: 0 -50%; font-size: 11px; font-weight: 600; color: var(--faint); white-space: nowrap; }
+.fines-bars, .fines-x { display: flex; gap: 10px; }
+.fines-bars { position: absolute; inset: 0; }
+.fy, .fx-q { display: flex; gap: 2px; }
+.fy, .fx { flex: var(--n) 1 0; min-width: 0; }
+.fcol { position: relative; flex: 1 1 0; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 6px; background: none; display: flex; align-items: flex-end; justify-content: center; cursor: default; }
+.fcol i { display: block; width: min(14px, 64%); border-radius: 4px 4px 0 0; background: var(--bad); }
+.fcol.now i { opacity: .4; }
+.fcol:hover i, .fcol:focus-visible i { filter: brightness(1.15); }
+.fcol em { position: absolute; left: 50%; translate: -50% 0; font-style: normal; font-size: 11.5px; font-weight: 750; line-height: 1; }
+.fines-x { margin: 6px 34px 0 0; }
+.fx-q span { flex: 1 1 0; text-align: center; font-size: 11px; font-weight: 600; color: var(--faint); }
+.fx b { display: block; margin-top: 2px; text-align: center; font-size: 12px; font-weight: 700; color: var(--sub); }
+
+/* 표가 넓어도 카드가 화면 밖으로 밀려나지 않고, 표만 옆으로 넘겨 보게 한다. */
+.stack > .card { min-width: 0; }
+.more { margin-top: 14px; }
+.more summary { display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px 6px 0; border-radius: 8px; list-style: none; font-size: 13.5px; font-weight: 700; color: var(--sub); cursor: pointer; }
+.more summary::-webkit-details-marker { display: none; }
+.more summary svg { width: 16px; height: 16px; transition: rotate .15s; }
+.more[open] summary svg { rotate: 90deg; }
+.more .card-note { margin: 4px 0 2px; font-size: 13px; }
+.tbl { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13.5px; }
+.tbl th, .tbl td { padding: 8px 0 8px 8px; border-top: 1px solid var(--line); text-align: right; font-weight: 600; white-space: nowrap; }
+.tbl th:first-child { padding-left: 0; text-align: left; color: var(--sub); }
+.tbl thead th { border-top: 0; font-size: 12px; font-weight: 650; color: var(--sub); }
+.tbl td small { display: block; font-size: 11.5px; font-weight: 600; color: var(--sub); }
+.tbl tfoot th, .tbl tfoot td { font-weight: 800; color: var(--ink); }
+
 /* ---------- 아래에서 올라오는 창 ---------- */
 .sheet {
   border: 0; padding: 0; width: 100%; max-width: 560px; max-height: 88dvh;

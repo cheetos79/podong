@@ -40,6 +40,10 @@ export function createDemoApi(mode) {
   };
 
   // 최근 20주의 기록. 이번 주는 두 사람만 넣은 상태로 둔다.
+  // 주소 끝에 &weeks=150 처럼 붙이면 그만큼 긴 기록을 만든다(분석 화면을 살펴볼 때).
+  const asked = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('weeks'));
+  const weeks = Math.min(170, Math.max(19, Math.floor(asked) || 19));
+  const drift = (w, mi) => (weeks > 19 ? Math.sin(w / (9 + mi * 4) + mi) * (0.6 + mi * 0.9) : 0);
   const base = { [hana.id]: 62.4, [duri.id]: 69.2, [sena.id]: 78.1, [neo.id]: 71.6 };
   const wave = [0, -0.3, 0.2, -0.5, 0.4, -0.2, 0.1, -0.6, 0.3, -0.1, 0.5, -0.4, 0.2, 0, -0.3, 0.6, -0.2, 0.1, -0.5, 0.3];
   let measurements = [];
@@ -51,9 +55,9 @@ export function createDemoApi(mode) {
     });
   };
   [hana, duri, sena, neo].forEach((m, mi) => {
-    for (let w = 19; w >= 1; w -= 1) {
+    for (let w = weeks; w >= 1; w -= 1) {
       if (w === 4 && m === duri) continue;                       // 한 칸 비어 있는 주
-      const weight = Math.round((base[m.id] + wave[(w + mi * 3) % wave.length] + w * 0.04) * 100) / 100;
+      const weight = Math.round((base[m.id] + wave[(w + mi * 3) % wave.length] + w * 0.04 + drift(w, mi)) * 100) / 100;
       const o = { weight_kg: weight };
       if (m === sena && w % 5 === 2) o.steps = 104000;            // 걸음수 면제
       if (m === neo && w === 3) Object.assign(o, { weight_kg: null, ruling: 'fine', note: '측정을 잊음', source: 'admin' });
