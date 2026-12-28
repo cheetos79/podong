@@ -14,6 +14,7 @@
 - `supabase/functions/member-api`: 휴대폰 번호 뒷 4자리로 들어오기(틀린 입력이 쌓이면 잠시 막음)
 - `supabase/functions/proof-api`: 체중계 사진·걸음수 화면을 받아 보관하고 사진 속 숫자를 읽어 돌려줌
 - `supabase/migrations`: DB 구조와 접근 규칙
+- `.github/workflows/keep-awake.yml`: 무료 저장소가 사용이 적어 멈추지 않도록 GitHub가 매일 두 번(한국 시각 07:23, 19:23쯤) 조회를 보내는 작업. 저장소가 답하지 않으면 실패로 표시된다. 그때는 Supabase 대시보드에서 podong을 되살린다
 - `android/`: 안드로이드 앱(사이트를 앱 안에 띄움). `android/build.mjs`로 설치 파일을 만든다
 - `tools/smoke.mjs`: 서버 연결 시험(시험용 회원 `zz_`로만 돌린다), `tools/sample-scale.jpg`: 시험용으로 그린 가짜 체중계 사진(70.5kg), `tools/make_icons.py`: 앱 아이콘 만들기, `tools/export-sample.mjs`: 가짜 자료로 엑셀 파일 만들어 보기
 
